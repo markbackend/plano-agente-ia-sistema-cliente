@@ -45,6 +45,44 @@ class Identificacion(BaseModel):
     telefono: str = Field(min_length=1, max_length=30)
 
 
+class LimiteCuerpo:
+    """Corta en 413 cualquier cuerpo de más de `maximo` bytes, venga o no con Content-Length.
+
+    Mirar solo Content-Length no alcanza: un envío "chunked" no lo trae y pasaba entero. Lee el cuerpo (hasta el
+    tope) antes de llamar a la app y después se lo entrega igual que llegó.
+    """
+
+    def __init__(self, app, maximo: int):
+        self.app, self.maximo = app, maximo
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            return await self.app(scope, receive, send)
+        partes, total = [], 0
+        while True:
+            mensaje = await receive()
+            if mensaje["type"] == "http.disconnect":
+                return
+            trozo = mensaje.get("body", b"")
+            total += len(trozo)
+            if total > self.maximo:
+                await JSONResponse({"detail": "El pedido es demasiado grande"}, status_code=413)(scope, receive, send)
+                return
+            partes.append(trozo)
+            if not mensaje.get("more_body"):
+                break
+        cuerpo, entregado = b"".join(partes), False
+
+        async def repetir():
+            nonlocal entregado
+            if not entregado:
+                entregado = True
+                return {"type": "http.request", "body": cuerpo, "more_body": False}
+            return await receive()
+
+        await self.app(scope, repetir, send)
+
+
 def _origenes_widget(valor: str) -> str:
     """Solo 'self' u orígenes https://dominio: lo demás se descarta (va dentro de un encabezado CSP)."""
     validos = ["'self'" if o.strip("'") == "self" else o for o in valor.split()]
@@ -95,6 +133,8 @@ def crear_app(config: cfg.Config | None = None, ia: Proveedor | None = None, alm
         respuesta.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
         respuesta.headers["X-Pedido-Id"] = pedido_id
         return respuesta
+
+    app.add_middleware(LimiteCuerpo, maximo=MAX_CUERPO)  # la más externa: corta antes de leer de más
 
     def html(contenido: str, nonce: str = "", marcos: str = "'none'") -> HTMLResponse:
         script = f"'nonce-{nonce}'" if nonce else "'none'"
@@ -147,6 +187,16 @@ def crear_app(config: cfg.Config | None = None, ia: Proveedor | None = None, alm
 
     # ------------------------------------------------------------------ chat web (widget)
     def ip_de(request: Request) -> str:
+        """IP del visitante, para los límites de intentos.
+
+        Detrás de un proxy (PaaS, nginx) la conexión viene del proxy: todos compartirían el mismo límite. Cada
+        proxy AGREGA la IP que lo llamó al final de X-Forwarded-For, así que con N proxies la del visitante es la
+        N-ésima desde el final (lo de adelante lo puede inventar el visitante y no se usa).
+        """
+        if config.proxies_delante:
+            ips = [x.strip() for x in request.headers.get("x-forwarded-for", "").split(",") if x.strip()]
+            if len(ips) >= config.proxies_delante:
+                return ips[-config.proxies_delante][:64]
         return request.client.host if request.client else "desconocida"
 
     def conversacion_web(x_sesion: str | None = Header(default=None)) -> int:

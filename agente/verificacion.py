@@ -35,19 +35,33 @@ def parece_inyeccion(texto: str) -> bool:
     return any(p.search(texto or "") for p in _INYECCION)
 
 
+_MILES_PUNTO = re.compile(r"\d{1,3}(\.\d{3})+(,\d+)?")   # 4.850 / 4.850,00 / 1.234.567
+_MILES_COMA = re.compile(r"\d{1,3}(,\d{3})+(\.\d+)?")    # 4,850 / 4,850.00
+
+
 def _interpretaciones(token: str) -> set[str]:
-    """'4.850,00' puede ser 4850 (formato argentino) o 4.85 (formato inglés): se aceptan ambas lecturas."""
+    """Lecturas posibles de un número escrito.
+
+    '4.850,00' es 4850 (formato argentino); '4850.00' es 4850 con decimales (como lo devuelve una API), NUNCA
+    485000: un punto es separador de miles solo si le siguen grupos de 3 dígitos. '4.850' es ambiguo (4850 o
+    4,85) y se aceptan las dos lecturas.
+    """
+    candidatos = set()
+    if "," not in token and token.count(".") <= 1:
+        candidatos.add(token)  # 4850 / 4850.00 / 4.85
+    if _MILES_PUNTO.fullmatch(token) or ("," in token and "." not in token and token.count(",") == 1):
+        candidatos.add(token.replace(".", "").replace(",", "."))  # argentino: 4.850,00 / 4850,5
+    if _MILES_COMA.fullmatch(token):
+        candidatos.add(token.replace(",", ""))  # inglés: 4,850.00
     salida = set()
-    candidatos = {token.replace(".", "").replace(",", "."), token.replace(",", ""), token}
-    if token.count(".") > 1 or token.count(",") > 1:  # 1.234.567 o 1,234,567: solo separador de miles
-        candidatos.add(token.replace(".", "").replace(",", ""))
     for c in candidatos:
         try:
             d = Decimal(c)
         except InvalidOperation:
             continue
-        salida.add(format(d.normalize(), "f") if d == d.to_integral_value() else format(d.normalize(), "f"))
-    return {s.rstrip("0").rstrip(".") if "." in s else s for s in salida}
+        s = format(d.normalize(), "f")
+        salida.add(s.rstrip("0").rstrip(".") if "." in s else s)
+    return salida
 
 
 def numeros_de(texto: str) -> set[str]:

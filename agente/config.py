@@ -54,6 +54,7 @@ class Config:
     openai_api_key: str = ""
     openai_modelo: str = "gpt-6-luna"
     openai_url: str = "https://api.openai.com"
+    openai_reasoning_effort: str = "none"
     timeout_ia: float = 25
     max_tokens_respuesta: int = 400
     # Precio del modelo en USD por millón de tokens (para estimar el costo y frenar el gasto)
@@ -87,6 +88,8 @@ class Config:
     max_intentos_identificacion: int = 5
     # Sitios que pueden mostrar el chat dentro de un iframe (CSP frame-ancestors), separados por espacio
     widget_origenes: str = "'self'"
+    # Proxies delante del servidor (Render, Railway, Fly, nginx: 1). Con 0 se ignora X-Forwarded-For
+    proxies_delante: int = 0
 
     @property
     def whatsapp_configurado(self) -> bool:
@@ -107,6 +110,7 @@ def cargar(archivo_env: Path | None = None) -> Config:
         openai_api_key=_texto("OPENAI_API_KEY"),
         openai_modelo=_texto("OPENAI_MODELO", "gpt-6-luna"),
         openai_url=_texto("OPENAI_URL", "https://api.openai.com"),
+        openai_reasoning_effort=_texto("OPENAI_REASONING_EFFORT", "none"),
         timeout_ia=_entero("TIMEOUT_IA", 25, 1),
         max_tokens_respuesta=_entero("MAX_TOKENS_RESPUESTA", 400, 50),
         precio_entrada_mtok=_decimal("PRECIO_ENTRADA_USD_MTOK", "0.10"),
@@ -134,4 +138,5 @@ def cargar(archivo_env: Path | None = None) -> Config:
         widget_activo=_texto("WIDGET_ACTIVO", "1") == "1",
         max_intentos_identificacion=_entero("MAX_INTENTOS_IDENTIFICACION", 5, 1),
         widget_origenes=_texto("WIDGET_ORIGENES", "self") or "self",
+        proxies_delante=_entero("PROXIES_DELANTE", 0),
     )

@@ -27,7 +27,7 @@
     "python"
   ],
   "lenguaje": "Python 3.12 + FastAPI + SQLite",
-  "pruebas": "162 pasan, 0 fallan",
+  "pruebas": "194 pasan, 0 fallan",
   "horas_adaptar": "8-20",
   "precio_sugerido_usd": "450-1000"
 }

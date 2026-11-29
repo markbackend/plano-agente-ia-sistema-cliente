@@ -19,6 +19,7 @@ from typing import Any
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.pool import QueuePool
 
 from ..config import RAIZ
 from .base import ErrorAdaptador, ErrorConfigAdaptador, NoEncontrado, a_json, filtrar_campos, verificar_dueno
@@ -26,7 +27,44 @@ from .base import ErrorAdaptador, ErrorConfigAdaptador, NoEncontrado, a_json, fi
 _PROHIBIDAS = re.compile(
     r"\b(insert|update|delete|drop|alter|create|attach|detach|pragma|replace|grant|revoke|truncate|exec|execute|"
     r"call|merge|into|vacuum|reindex|load_extension|copy|lock|set|begin|commit|rollback|savepoint)\b", re.I)
-_TABLAS = re.compile(r"\b(?:from|join)\s+([A-Za-z_][\w.]*)", re.I)
+_FIN_FROM = re.compile(r"\b(where|group|order|limit|having|union|intersect|except|window|offset)\b", re.I)
+_SEPARA_TABLAS = re.compile(r",|\b(?:(?:natural|left|right|full|inner|cross|outer)\s+)*join\b", re.I)
+_IDENT = re.compile(r"\s*([A-Za-z_][\w.]*)")
+
+
+def _tablas_de(sql: str) -> list[str]:
+    """Tablas que lee una consulta: todas las de cada FROM (también las separadas por coma) y cada JOIN.
+
+    Lo que está entre paréntesis (subconsultas, funciones, CTE) se revisa aparte y se reemplaza por "()".
+    """
+    tablas: list[str] = []
+    plano, profundidad, interior = "", 0, ""
+    for c in sql:
+        if c == "(":
+            if profundidad:
+                interior += c
+            profundidad += 1
+        elif c == ")" and profundidad:
+            profundidad -= 1
+            if profundidad:
+                interior += c
+            else:
+                tablas += _tablas_de(interior)
+                plano, interior = plano + " () ", ""
+        elif profundidad:
+            interior += c
+        else:
+            plano += c
+    for m in re.finditer(r"\bfrom\b", plano, re.I):
+        resto = plano[m.end():]
+        fin = _FIN_FROM.search(resto)
+        clausula = resto[:fin.start()] if fin else resto
+        for parte in _SEPARA_TABLAS.split(clausula):  # "a, b JOIN c ON ..., d" -> a | b | c ON ... | d
+            if parte.strip().startswith("()"):
+                continue  # subconsulta: ya revisada
+            if t := _IDENT.match(parte):
+                tablas.append(t.group(1))
+    return tablas
 _CTE = re.compile(r"(?:\bwith\b(?:\s+recursive)?|,)\s*([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*as\s*\(", re.I)
 _PARAMETRO = re.compile(r"(?<![:\w]):([A-Za-z_]\w*)")
 
@@ -56,7 +94,7 @@ def revisar_consulta(nombre: str, sql: str, vistas_permitidas: set[str]) -> str:
         problema = f"usa la palabra prohibida '{m.group(1)}'"
     else:
         ctes = {c.lower() for c in _CTE.findall(limpia)}
-        for tabla in _TABLAS.findall(limpia):
+        for tabla in _tablas_de(limpia):
             if tabla.lower() not in ctes and tabla.lower() not in vistas_permitidas:
                 problema = f"lee de '{tabla}', que no está en vistas_permitidas"
                 break
@@ -98,7 +136,10 @@ class AdaptadorSQL:
             if not ruta.exists():
                 raise ErrorConfigAdaptador(f"Adaptador '{nombre}': no existe la base {ruta}")
             uri = ruta.resolve().as_uri() + "?mode=ro"
-            self.motor = create_engine("sqlite://", creator=lambda: self._conectar_sqlite(uri))
+            # QueuePool explícito: con "sqlite://" SQLAlchemy elige SingletonThreadPool, que cierra conexiones de
+            # otros hilos cuando hay más de 5 a la vez ("closed database" y hasta un access violation).
+            self.motor = create_engine("sqlite://", creator=lambda: self._conectar_sqlite(uri), poolclass=QueuePool,
+                                       pool_size=5, max_overflow=10, pool_timeout=self.segundos_maximos)
         else:
             self.motor = create_engine(url, pool_pre_ping=True, pool_recycle=1800)
 

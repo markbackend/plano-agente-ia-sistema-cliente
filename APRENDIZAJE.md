@@ -88,15 +88,31 @@ Lo que aprendí y apliqué:
 
 ## 5. Lo que NO pude confirmar
 
-- Que haya que compartir la planilla con el email de la cuenta de servicio: las páginas leídas no lo dicen (es la
-  práctica conocida y lo pongo en el README como paso a verificar en el primer trabajo).
 - Los valores por defecto de `valueRenderOption` y `dateTimeRenderOption` (salen como enlaces en la doc); por eso los
   mando siempre explícitos.
-- Que `gpt-6-luna` haga tool calling por Chat Completions (figura en la lista de modelos de Chat, pero no leí una
-  confirmación explícita). Probar con la cuenta real del cliente antes de prometerlo.
 - Nada se probó contra las APIs reales (no hay claves): los formatos se probaron con transportes falsos que imitan la
   documentación.
 - `SET TRANSACTION READ ONLY` en PostgreSQL/MySQL vía SQLAlchemy: está implementado pero solo se probó SQLite.
+
+## 5b. Revisión (28/11/2026): lo que se volvió a leer en la doc oficial
+
+- **OpenAI, gpt-6-luna** (https://developers.openai.com/api/docs/models/gpt-6-luna): "Chat Completions supports function
+  calling only with `reasoning_effort` set to `none`" y el default es `medium`. El código no lo mandaba: con el modelo
+  por defecto las herramientas no iban a andar. Ahora se manda `reasoning_effort: "none"` (`OPENAI_REASONING_EFFORT`).
+  Resto confirmado: strict con `additionalProperties: false` y todo en `required`, `max_completion_tokens`, nombres
+  de hasta 64, `gpt-4.1-mini-2025-04-14` se apaga el 14/01/2027 con reemplazo `gpt-6-luna` (0,10 / 0,50).
+- **Anthropic**: todo confirmado (strict en todos los modelos, `any`/`tool` dan 400 en Opus 5.5 y Sonnet 5.5, orden
+  de `tool_result`, stop_reasons, precios de Haiku 5.5 y Sonnet 5.5, 286 tokens extra). Los ejemplos de la doc ahora
+  usan `anthropic-version: 2026-10-21`; la página de versiones (https://platform.claude.com/docs/en/api/versioning)
+  sigue tratando `2023-06-01` como válida, sin fecha de baja, y 2026-10-21 no cambia tool use ni la respuesta (solo
+  prohíbe `temperature`/`top_p`/`top_k`, que este código no manda). Se deja `2023-06-01`.
+- **Meta**: v27.0 es la última (04/11/2026); botones: máximo 3, título 20, id 256, cuerpo 1024; firma
+  `X-Hub-Signature-256`; respuesta `interactive.button_reply`. Todo coincide.
+- **Google**: confirmado que hay que compartir la planilla con el email de la cuenta de servicio
+  (https://developers.google.com/workspace/guides/create-credentials: "Direct document sharing of a file or folder
+  with the service account's email address"). Cuotas 300/min por proyecto y 60/min por usuario, filas vacías del
+  final omitidas, alcance `spreadsheets.readonly`: coinciden. Los defaults de render siguen sin leerse (se mandan
+  explícitos).
 
 ## 6. Trampas que tuve en cuenta
 

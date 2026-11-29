@@ -71,7 +71,7 @@ agente/
 herramientas.yaml  herramientas y conexiones (el archivo que se adapta en cada trabajo)
 prompt_sistema.md  reglas del asistente (tono, qué puede y qué no)
 demo.py            recorrido completo en un segundo
-tests/             162 pruebas sin red
+tests/             194 pruebas sin red
 ```
 
 ## Probarlo en 1 minuto (sin cuentas ni claves)
@@ -171,15 +171,19 @@ cliente que los mensajes se procesan con un proveedor de IA externo (el chat web
 .venv\Scripts\python.exe -m pytest
 ```
 
-162 pruebas, sin red: adaptadores (SQL, REST, Sheets), catálogo y validación, formatos de Anthropic y OpenAI, el
+194 pruebas, sin red: adaptadores (SQL, REST, Sheets), catálogo y validación, formatos de Anthropic y OpenAI, el
 agente completo contra el sistema simulado (incluye una IA "engañada" que intenta ver datos de otro cliente, inventar
-precios o confirmar sola), el servidor (firma, chat web, panel, CSRF, CSP, fuerza bruta) y el demo.
+precios o confirmar sola), mensajes simultáneos, el servidor (firma, chat web, panel, CSRF, CSP, fuerza bruta,
+proxy) y el demo. `tests/test_revision.py` tiene los bugs que encontró la revisión.
 
 ## Desplegar
 
 - Cualquier PaaS con Python (Render, Railway, Fly) o un VPS. `Procfile` incluido
   (`uvicorn agente.app:crear_app_por_defecto --factory --host 0.0.0.0 --port $PORT`).
 - HTTPS obligatorio (Meta no acepta webhooks sin HTTPS). Un solo proceso: los topes y la base propia son SQLite.
+- **`PROXIES_DELANTE=1`** en Render, Railway, Fly o detrás de nginx. Sin eso todos los visitantes llegan con la IP del
+  proxy y comparten los límites por IP (el visitante 31 de la hora no podría abrir el chat). Se toma la IP que agrega
+  el proxy al final de `X-Forwarded-For`, no la que podría inventar el visitante.
 - `datos/` (conversaciones y auditoría) en un volumen persistente, con backup. Nada de planes gratis que se duermen:
   Meta reintenta y el cliente espera.
 - WhatsApp: en developers.facebook.com, webhook `https://<dominio>/webhook` con el `WHATSAPP_VERIFY_TOKEN`, campo
@@ -204,7 +208,9 @@ precios o confirmar sola), el servidor (firma, chat web, panel, CSRF, CSP, fuerz
    (`GOOGLE_CREDENCIALES`, fuera de git), compartir la planilla como lector con el email de la cuenta de servicio y
    poner `SHEETS_PLANILLA_ID`. La primera fila del rango son los títulos.
 6. **Identificación:** ajustar `cliente_por_telefono` y `cliente_por_documento` (o reemplazarlas por una operación
-   REST). Revisar el formato de los teléfonos en el sistema: se comparan los últimos 10 dígitos.
+   REST). Revisar el formato de los teléfonos en el sistema: se comparan los últimos 10 dígitos. Dejar `LIMIT 2` (sin
+   `una_fila`): si dos clientes comparten el teléfono (familia, empresa) no se identifica a ninguno por WhatsApp,
+   en vez de mostrarle a uno los datos del otro.
 7. **Herramientas:** dejar solo las que el cliente quiere, con descripciones claras (la IA elige por la
    descripción). Las que modifican, con `modifica: true`, `confirmacion` y `respuesta_ok`.
 8. **Prompt:** `prompt_sistema.md` (tono, nombre del negocio en `NOMBRE_NEGOCIO`). No sacar las reglas 1 a 6.
@@ -233,7 +239,10 @@ precios o confirmar sola), el servidor (firma, chat web, panel, CSRF, CSP, fuerz
 - La base SQL solo se probó con SQLite. PostgreSQL y MySQL (transacción `READ ONLY` vía SQLAlchemy) no se probaron.
 - La autenticación de Google con cuenta de servicio (`google-auth`) no se probó con una cuenta real.
 - El control de números es una heurística: frena precios y montos inventados, pero no frases inventadas sin números
-  ("sí, tenemos stock"). Por eso el prompt lo prohíbe y la auditoría lo deja ver.
+  ("sí, tenemos stock") ni números de un solo dígito ("hay 5 unidades"). Por eso el prompt lo prohíbe y la auditoría
+  lo deja ver.
+- `PROXIES_DELANTE=1` se probó con encabezados simulados, no en un PaaS real: confirmar en el primer despliegue (en el
+  log de uvicorn) que la IP que aparece es la del visitante y no la del proxy.
 - La detección de frases de inyección solo marca; la defensa real es que la IA no puede hacer nada peligroso.
 - El límite por documento puede bloquear 15 minutos a una persona si alguien prueba su DNI varias veces.
 - Un solo proceso: los topes y las sesiones viven en SQLite local. Con varios procesos hace falta otra base.

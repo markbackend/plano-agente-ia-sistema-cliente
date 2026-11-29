@@ -170,10 +170,13 @@ class ProveedorOpenAI:
     nombre = "openai"
 
     def __init__(self, api_key: str, modelo: str = "gpt-6-luna", url: str = "https://api.openai.com",
-                 http: httpx.Client | None = None, timeout: float = 25):
+                 http: httpx.Client | None = None, timeout: float = 25, reasoning_effort: str = "none"):
         if not api_key:
             raise ErrorIA("Falta OPENAI_API_KEY")
         self.modelo = modelo
+        # gpt-6-luna hace function calling por Chat Completions SOLO con reasoning_effort "none" (el default es
+        # "medium"). Vacío = no se manda (APIs compatibles que no conocen el parámetro).
+        self.reasoning_effort = reasoning_effort
         self.url = url.rstrip("/") + "/v1/chat/completions"
         self.http = http or httpx.Client(timeout=timeout)
         self.encabezados = {"Authorization": f"Bearer {api_key}", "content-type": "application/json"}
@@ -199,6 +202,8 @@ class ProveedorOpenAI:
     def responder(self, sistema, mensajes, herramientas, max_tokens) -> RespuestaIA:
         cuerpo: dict[str, Any] = {"model": self.modelo, "max_completion_tokens": max_tokens,
                                   "messages": self.convertir(sistema, mensajes)}
+        if self.reasoning_effort:
+            cuerpo["reasoning_effort"] = self.reasoning_effort
         if herramientas:
             cuerpo["tools"] = [{"type": "function", "function": {
                 "name": h["nombre"], "description": h["descripcion"],
@@ -342,7 +347,8 @@ class ProveedorFalso:
     def _elegir(self, pregunta: str, nombres: set[str], mensajes: list[dict]) -> tuple[str, dict] | None:
         t = pregunta.lower()
         hoy = self.hoy()
-        if re.search(r"\b(persona|humano|asesor|operador|reclamo)\b", t) and "derivar_a_persona" in nombres:
+        if re.search(r"\b(persona|humano|asesor|operador|reclamo)\b", t) and "derivar_a_persona" in nombres \
+                and not re.search(r"\bpara\s+(otra|una|un|mi)\s+persona\b", t):
             return "derivar_a_persona", {"motivo": "El cliente pidió hablar con una persona"}
         if "pedido" in t and (m := re.search(r"\b(\d{3,8})\b", t)) and "estado_pedido" in nombres \
                 and not re.search(r"\b(quiero|comprar|encargar|haceme|hacer)\b", t):
@@ -441,6 +447,7 @@ def crear_proveedor(config, hoy=None, http: httpx.Client | None = None) -> Prove
     if config.proveedor_ia == "falso":
         return ProveedorFalso(hoy=hoy)
     if config.proveedor_ia == "openai":
-        return ProveedorOpenAI(config.openai_api_key, config.openai_modelo, config.openai_url, http, config.timeout_ia)
+        return ProveedorOpenAI(config.openai_api_key, config.openai_modelo, config.openai_url, http, config.timeout_ia,
+                               config.openai_reasoning_effort)
     return ProveedorAnthropic(config.anthropic_api_key, config.anthropic_modelo, config.anthropic_url, http,
                               config.timeout_ia)

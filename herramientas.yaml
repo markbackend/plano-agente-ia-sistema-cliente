@@ -22,12 +22,12 @@ adaptadores:
         sql: >
           SELECT fecha, hora, profesional FROM v_turnos_libres
           WHERE fecha = :fecha ORDER BY hora, profesional LIMIT 12
+      # Identificación: LIMIT 2 a propósito. Si dos clientes comparten el teléfono, no se identifica a ninguno
+      # (con LIMIT 1 uno vería los datos del otro).
       cliente_por_telefono:
-        sql: SELECT id, nombre FROM v_clientes WHERE telefono10 = :telefono LIMIT 1
-        una_fila: true
+        sql: SELECT id, nombre FROM v_clientes WHERE telefono10 = :telefono LIMIT 2
       cliente_por_documento:
-        sql: SELECT id, nombre FROM v_clientes WHERE documento = :documento AND telefono10 = :telefono LIMIT 1
-        una_fila: true
+        sql: SELECT id, nombre FROM v_clientes WHERE documento = :documento AND telefono10 = :telefono LIMIT 2
 
   sistema:
     tipo: rest                      # API del sistema de gestión del cliente

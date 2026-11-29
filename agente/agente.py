@@ -13,6 +13,7 @@
 import json
 import logging
 import re
+import threading
 import time
 import unicodedata
 import uuid
@@ -42,8 +43,10 @@ BOTONES_CONFIRMAR = (("confirmar", "Sí, confirmar"), ("cancelar", "No"))
 _SI = {"si", "si confirmo", "confirmo", "confirmar", "si confirmar", "dale", "ok", "okay", "de acuerdo", "si dale",
        "si por favor", "confirmado", "acepto"}
 _NO = {"no", "cancelar", "cancela", "no gracias", "mejor no", "no confirmo"}
-_PIDE_PERSONA = re.compile(r"\b(hablar|comunicar\w*|pasame|pasar\w*|quiero)\b.{0,30}\b(persona|humano|alguien|asesor|"
-                           r"operador|vendedor)\b|^\s*(persona|humano|asesor|operador)\s*$", re.I)
+# "quiero hablar con una persona" deriva; "quiero un pedido para otra persona" no (por eso no puede haber "para"
+# entre el verbo y la palabra persona).
+_PIDE_PERSONA = re.compile(r"\b(hablar|comunicar\w*|pasame|pasar\w*|quiero)\b(?:(?!\bpara\b).){0,30}\b(persona|humano|"
+                           r"alguien|asesor|operador|vendedor)\b|^\s*(persona|humano|asesor|operador)\s*$", re.I)
 _DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 _DINERO = {"total", "precio", "saldo", "monto", "importe", "deuda"}
 _ESTADO_RESUMEN = {"ok": "respondió", "rechazada": "rechazada", "rechazada_por_sistema": "rechazada por el sistema",
@@ -103,6 +106,7 @@ class Agente:
         self.reloj = reloj or (lambda: datetime.now(timezone.utc))
         self.avisar = avisar
         self.prompt_base = Path(config.prompt_sistema).read_text(encoding="utf-8")
+        self._candados = [threading.Lock() for _ in range(64)]  # uno por conversación (id % 64), sin crecer
 
     # ------------------------------------------------------------------ identificación
     def hoy(self) -> date:
@@ -116,6 +120,12 @@ class Agente:
             fila = self.catalogo.adaptadores[ident["adaptador"]].ejecutar(ident[clave], parametros)
         except NoEncontrado:
             return None
+        if isinstance(fila, list):
+            # Dos clientes con el mismo teléfono (familia, empresa): no se elige uno al azar, que vería los datos
+            # del otro. Queda sin identificar (en la web puede usar documento y teléfono).
+            if len(fila) > 1:
+                log.warning("Identificación ambigua (%s): %s clientes coinciden", clave, len(fila))
+            fila = fila[0] if len(fila) == 1 else None
         return fila if isinstance(fila, dict) and fila.get("id") is not None else None
 
     @staticmethod
@@ -139,6 +149,10 @@ class Agente:
 
     def identificar_por_documento(self, conversacion_id: int, documento: str, telefono: str, clave_limite: str) -> str:
         """Web: documento Y teléfono tienen que coincidir. Devuelve 'ok', 'no' o 'bloqueado' (muchos intentos)."""
+        with self._candados[conversacion_id % len(self._candados)]:  # no se cruza con un "sí" que llega a la vez
+            return self._identificar_por_documento(conversacion_id, documento, telefono, clave_limite)
+
+    def _identificar_por_documento(self, conversacion_id: int, documento: str, telefono: str, clave_limite: str) -> str:
         ahora = self.reloj()
         desde = ahora - timedelta(minutes=15)
         doc, tel = re.sub(r"\D", "", documento or ""), self.telefono10(telefono)
@@ -157,6 +171,12 @@ class Agente:
             for c in claves:
                 self.almacen.intento_fallido(c, ahora)
             return "no"
+        anterior = (self.almacen.ver(conversacion_id) or {}).get("cliente_id")
+        if anterior is not None and str(anterior) != str(fila["id"]):
+            # Cambió de cliente: lo que quedó preparado a nombre del anterior no se puede confirmar con el nuevo.
+            pendiente = self.almacen.pendiente(conversacion_id)
+            if pendiente and self.almacen.tomar_pendiente(conversacion_id):
+                self.almacen.actualizar_llamada(pendiente["llamada_id"], "cancelada", detalle="se identificó otro cliente")
         self.almacen.identificar(conversacion_id, fila["id"], str(fila.get("nombre") or ""))
         self.almacen.mensaje(conversacion_id, "sistema", f"Identificado como {fila.get('nombre')} (documento y teléfono)", ahora)
         return "ok"
@@ -164,6 +184,12 @@ class Agente:
     # ------------------------------------------------------------------ mensaje entrante
     def procesar(self, conversacion_id: int, texto: str, externo_id: str | None = None,
                  boton: str | None = None) -> Respuesta:
+        """Procesa un mensaje. Los de una misma conversación van DE A UNO (si alguien manda "quiero 2 yerba" y "sí"
+        seguidos, cada uno ve la respuesta del anterior); conversaciones distintas siguen en paralelo."""
+        with self._candados[conversacion_id % len(self._candados)]:
+            return self._procesar(conversacion_id, texto, externo_id, boton)
+
+    def _procesar(self, conversacion_id: int, texto: str, externo_id: str | None, boton: str | None) -> Respuesta:
         ahora = self.reloj()
         texto = (texto or "").strip()[: self.config.largo_maximo_mensaje]
         marca = "sospechoso" if parece_inyeccion(texto) else None
@@ -211,7 +237,9 @@ class Agente:
     def _turno(self, conv: dict, ahora: datetime) -> Respuesta:
         sistema = self._sistema(conv, ahora)
         historial = self._historial(conv["id"])
-        evidencias = [sistema] + [m["content"] for m in historial if m["role"] == "user"]
+        # Respaldo de números: el prompt, lo que escribió el cliente y lo que ya se le respondió (las respuestas
+        # anteriores pasaron este mismo control o las escribió una persona del equipo), más los resultados de hoy.
+        evidencias = [sistema] + [m["content"] for m in historial if m["role"] in ("user", "assistant")]
         definiciones = self.catalogo.definiciones() + [DEF_DERIVAR]
         usadas = 0
         for _ in range(self.config.max_rondas_ia):

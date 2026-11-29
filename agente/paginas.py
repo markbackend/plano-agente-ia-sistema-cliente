@@ -6,6 +6,7 @@ herramientas en texto), fechas dd/mm/aaaa, montos con formato argentino y el JSO
 
 import html
 import json
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -64,6 +65,11 @@ def nombre_conversacion(c: dict) -> str:
 
 def miles(n: int | None) -> str:
     return f"{n or 0:,}".replace(",", ".")
+
+
+def _monto_junto(texto_html: str) -> str:
+    """'$ 4.850,00' con espacio que no corta: el $ no queda solo al final de una línea."""
+    return re.sub(r"\$ (?=\d)", "$&nbsp;", texto_html)
 
 
 def humano(nombre: str) -> str:
@@ -129,7 +135,7 @@ def _lista_parametros(texto_json: str | None) -> str:
     except ValueError:
         return f"<code>{html.escape(texto_json or '')}</code>"
     if not isinstance(datos, dict) or not datos:
-        return "<span class='suave'>sin parámetros</span>"
+        return "<div class='suave'>sin parámetros</div>"
     return "<ul>" + "".join(f"<li>{html.escape(str(k))}: <b>{html.escape(str(v))}</b></li>"
                             for k, v in datos.items()) + "</ul>"
 
@@ -144,7 +150,8 @@ def panel_conversacion(conv: dict, mensajes: list[dict], llamadas: list[dict], d
         if tipo == "m":
             marca = f" {etiqueta('posible inyección', 'error')}" if e.get("marca") == "sospechoso" else ""
             partes.append(f"<div class='msj {e['rol']}'><small>{ROLES.get(e['rol'], e['rol'])} · "
-                          f"{fecha_local(e['fecha'], zona)}{marca}</small>{html.escape(e['texto'])}</div>")
+                          f"{fecha_local(e['fecha'], zona)}{marca}</small>"
+                          f"{_monto_junto(html.escape(e['texto']))}</div>")
         else:
             texto_estado, clase = ESTADOS_LLAMADA.get(e["estado"], (e["estado"], ""))
             detalle = f"<div class='suave'>{html.escape(e['detalle'])}</div>" if e.get("detalle") else ""
@@ -182,7 +189,8 @@ const $ = s => document.querySelector(s);
 let sesion = null, ultimo = 0, enviando = false;
 try { sesion = sessionStorage.getItem('sesion'); } catch (e) {}
 function burbuja(texto, quien) {
-  const d = document.createElement('div'); d.className = 'msj ' + quien; d.textContent = texto;
+  const d = document.createElement('div'); d.className = 'msj ' + quien;
+  d.textContent = texto.replace(/\$ (?=\d)/g, '$ ');  // "$ 4.850,00" no se corta entre el $ y el monto
   $('#log').appendChild(d); $('#log').scrollTop = $('#log').scrollHeight; return d;
 }
 function aviso(texto) { $('#estado').textContent = texto || ''; }
@@ -215,7 +223,7 @@ function botones(lista) {
     x.addEventListener('click', () => { caja.remove(); enviar(b.titulo, b.id); });
     caja.appendChild(x);
   }
-  $('#log').appendChild(caja);
+  $('#log').appendChild(caja); $('#log').scrollTop = $('#log').scrollHeight;  // que se vean en el celular
 }
 async function enviar(texto, boton) {
   if (enviando || !texto.trim()) return; enviando = true; $('#enviar').disabled = true;
