@@ -1,0 +1,150 @@
+"""Adaptador a una base SQL del cliente, de SOLO LECTURA y limitado a consultas declaradas.
+
+La IA nunca escribe SQL: elige una herramienta y el backend corre una consulta fija de herramientas.yaml con
+parámetros enlazados (`:producto`). Defensas en capas:
+
+1. Al arrancar se revisa cada consulta: una sola sentencia, empieza con SELECT/WITH, sin comentarios ni palabras
+   de escritura, y solo lee de las vistas de `vistas_permitidas`.
+2. La conexión es de solo lectura: en SQLite se abre con `mode=ro`, `PRAGMA query_only` y un autorizador que solo
+   deja leer; en PostgreSQL/MySQL se abre cada transacción como READ ONLY. Igual, lo correcto es que el cliente
+   cree un usuario de base con permiso SELECT solo sobre esas vistas (ver README).
+3. Tope de filas y tiempo máximo por consulta.
+"""
+
+import re
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import SQLAlchemyError
+
+from ..config import RAIZ
+from .base import ErrorAdaptador, ErrorConfigAdaptador, NoEncontrado, a_json, filtrar_campos, verificar_dueno
+
+_PROHIBIDAS = re.compile(
+    r"\b(insert|update|delete|drop|alter|create|attach|detach|pragma|replace|grant|revoke|truncate|exec|execute|"
+    r"call|merge|into|vacuum|reindex|load_extension|copy|lock|set|begin|commit|rollback|savepoint)\b", re.I)
+_TABLAS = re.compile(r"\b(?:from|join)\s+([A-Za-z_][\w.]*)", re.I)
+_CTE = re.compile(r"(?:\bwith\b(?:\s+recursive)?|,)\s*([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*as\s*\(", re.I)
+_PARAMETRO = re.compile(r"(?<![:\w]):([A-Za-z_]\w*)")
+
+# Códigos del autorizador de SQLite que se permiten (todo lo demás se niega): leer y funciones.
+_SQLITE_PERMITIDOS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION,
+                      getattr(sqlite3, "SQLITE_RECURSIVE", 33)}
+
+
+def parametros_de(sql: str) -> set[str]:
+    """Nombres de los parámetros `:nombre` que usa una consulta."""
+    return set(_PARAMETRO.findall(sql))
+
+
+def revisar_consulta(nombre: str, sql: str, vistas_permitidas: set[str]) -> str:
+    """Valida una consulta declarada. Devuelve la consulta limpia o lanza ErrorConfigAdaptador."""
+    limpia = sql.strip().rstrip(";").strip()
+    problema = None
+    if not limpia:
+        problema = "está vacía"
+    elif ";" in limpia:
+        problema = "tiene más de una sentencia (;)"
+    elif "--" in limpia or "/*" in limpia:
+        problema = "tiene comentarios"
+    elif not re.match(r"^(select|with)\b", limpia, re.I):
+        problema = "no empieza con SELECT o WITH"
+    elif m := _PROHIBIDAS.search(limpia):
+        problema = f"usa la palabra prohibida '{m.group(1)}'"
+    else:
+        ctes = {c.lower() for c in _CTE.findall(limpia)}
+        for tabla in _TABLAS.findall(limpia):
+            if tabla.lower() not in ctes and tabla.lower() not in vistas_permitidas:
+                problema = f"lee de '{tabla}', que no está en vistas_permitidas"
+                break
+    if problema:
+        raise ErrorConfigAdaptador(f"La consulta '{nombre}' {problema}")
+    return limpia
+
+
+def _ruta_sqlite(url: str) -> Path | None:
+    if not url.startswith("sqlite:///"):
+        return None
+    ruta = Path(url.removeprefix("sqlite:///"))
+    return ruta if ruta.is_absolute() else RAIZ / ruta
+
+
+def _autorizador(accion, *_):
+    return sqlite3.SQLITE_OK if accion in _SQLITE_PERMITIDOS else sqlite3.SQLITE_DENY
+
+
+class AdaptadorSQL:
+    def __init__(self, nombre: str, url: str, consultas: dict, vistas_permitidas: list[str],
+                 max_filas: int = 20, segundos_maximos: float = 5):
+        if not url:
+            raise ErrorConfigAdaptador(f"Adaptador '{nombre}': falta la url de la base")
+        if not vistas_permitidas:
+            raise ErrorConfigAdaptador(f"Adaptador '{nombre}': falta vistas_permitidas")
+        self.nombre = nombre
+        self.max_filas = max_filas
+        self.segundos_maximos = segundos_maximos
+        vistas = {v.lower() for v in vistas_permitidas}
+        self.consultas: dict[str, dict] = {}
+        for op, decl in (consultas or {}).items():
+            decl = decl if isinstance(decl, dict) else {"sql": decl}
+            self.consultas[op] = {"sql": revisar_consulta(op, decl.get("sql", ""), vistas),
+                                  "campos": decl.get("campos"), "una_fila": bool(decl.get("una_fila", False)),
+                                  "dueno": decl.get("dueno")}
+        ruta = _ruta_sqlite(url)
+        if ruta is not None:
+            if not ruta.exists():
+                raise ErrorConfigAdaptador(f"Adaptador '{nombre}': no existe la base {ruta}")
+            uri = ruta.resolve().as_uri() + "?mode=ro"
+            self.motor = create_engine("sqlite://", creator=lambda: self._conectar_sqlite(uri))
+        else:
+            self.motor = create_engine(url, pool_pre_ping=True, pool_recycle=1800)
+
+            @event.listens_for(self.motor, "begin")
+            def _solo_lectura(conexion):  # PostgreSQL y MySQL aceptan esta sentencia
+                conexion.exec_driver_sql("SET TRANSACTION READ ONLY")
+
+    def _conectar_sqlite(self, uri: str) -> sqlite3.Connection:
+        con = sqlite3.connect(uri, uri=True, check_same_thread=False)
+        con.execute("PRAGMA query_only = ON")
+        return con
+
+    def operaciones(self) -> set[str]:
+        return set(self.consultas)
+
+    def parametros_de(self, operacion: str) -> set[str]:
+        return parametros_de(self.consultas[operacion]["sql"])
+
+    def ejecutar(self, operacion: str, parametros: dict[str, Any], clave_idempotencia: str | None = None) -> Any:
+        decl = self.consultas.get(operacion)
+        if decl is None:
+            raise ErrorAdaptador(f"Operación desconocida: {operacion}")
+        sql = decl["sql"]
+        usados = {k: v for k, v in parametros.items() if k in parametros_de(sql)}
+        limite = time.monotonic() + self.segundos_maximos
+        try:
+            with self.motor.connect() as con:
+                crudo = con.connection.dbapi_connection
+                es_sqlite = isinstance(crudo, sqlite3.Connection)
+                if es_sqlite:
+                    # Solo durante la consulta: autorizador que niega todo lo que no sea leer, y corte por tiempo.
+                    crudo.set_authorizer(_autorizador)
+                    crudo.set_progress_handler(lambda: int(time.monotonic() > limite), 10_000)
+                try:
+                    filas = [dict(f) for f in con.execute(text(sql), usados).mappings().fetchmany(self.max_filas)]
+                finally:
+                    if es_sqlite:
+                        crudo.set_authorizer(None)
+                        crudo.set_progress_handler(None, 0)
+        except SQLAlchemyError as e:
+            raise ErrorAdaptador(f"Base '{self.nombre}', consulta '{operacion}': {type(e.__cause__ or e).__name__}: "
+                                 f"{str(e.__cause__ or e)[:200]}") from e
+        filas = verificar_dueno(a_json(filas), decl["dueno"], parametros.get("cliente_id"))
+        filas = filtrar_campos(filas, decl["campos"])
+        if decl["una_fila"]:
+            if not filas:
+                raise NoEncontrado(f"Sin resultados en '{operacion}'")
+            return filas[0]
+        return filas

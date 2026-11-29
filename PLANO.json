@@ -1,0 +1,33 @@
+{
+  "nombre": "Agente de IA que consulta el sistema del cliente (stock, pedidos, deudas, turnos)",
+  "sirve_para": [
+    "Asistente por WhatsApp y web que responde con datos vivos del sistema del negocio (stock, precios, pedidos, saldos, turnos)",
+    "Conectar una IA a un ERP o sistema de gestión: base SQL de solo lectura, API REST o Google Sheets, declarado en YAML",
+    "Tomar pedidos y reservas con confirmación explícita del cliente e idempotencia",
+    "Atención híbrida IA + humano: derivación con resumen, aviso al dueño y respuesta desde el panel",
+    "Auditoría de cada consulta al sistema y control del costo de IA por conversación y por día"
+  ],
+  "palabras_clave_workana": [
+    "agente ia",
+    "asistente virtual",
+    "chatbot conectado a sistema",
+    "chatbot whatsapp",
+    "integración erp",
+    "consulta de stock",
+    "estado de pedido",
+    "cuenta corriente",
+    "turnos",
+    "function calling",
+    "tool use",
+    "claude",
+    "openai",
+    "google sheets",
+    "api rest",
+    "fastapi",
+    "python"
+  ],
+  "lenguaje": "Python 3.12 + FastAPI + SQLite",
+  "pruebas": "162 pasan, 0 fallan",
+  "horas_adaptar": "8-20",
+  "precio_sugerido_usd": "450-1000"
+}

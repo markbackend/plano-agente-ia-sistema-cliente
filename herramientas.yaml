@@ -1,0 +1,139 @@
+# Herramientas que el agente puede usar y cómo se conectan al sistema del cliente.
+#
+# La IA SOLO ve el nombre, la descripción y los parámetros de cada herramienta. Nunca ve las consultas SQL,
+# las URLs ni los tokens. El backend valida cada parámetro (tipo, largo, rango) antes de llamar al sistema.
+#
+# ${VARIABLE} se reemplaza por el valor del .env (${VARIABLE:-valor} usa ese valor si no está definida).
+# Con url/planilla "falso" se usa el sistema simulado de agente/simulado.py (para probar sin nada real).
+
+adaptadores:
+  base:
+    tipo: sql                       # base del sistema, SOLO LECTURA (SQLite, PostgreSQL o MySQL)
+    url: ${SISTEMA_SQL_URL:-falso}  # ej: postgresql+psycopg://lector:clave@host/erp
+    max_filas: 20
+    vistas_permitidas: [v_stock, v_clientes, v_turnos_libres]   # solo se puede leer de acá
+    consultas:
+      stock_producto:
+        sql: >
+          SELECT codigo, nombre, stock, precio FROM v_stock
+          WHERE busqueda LIKE '%' || :producto || '%' OR codigo = upper(:producto)
+          ORDER BY nombre LIMIT 5
+      turnos_del_dia:
+        sql: >
+          SELECT fecha, hora, profesional FROM v_turnos_libres
+          WHERE fecha = :fecha ORDER BY hora, profesional LIMIT 12
+      cliente_por_telefono:
+        sql: SELECT id, nombre FROM v_clientes WHERE telefono10 = :telefono LIMIT 1
+        una_fila: true
+      cliente_por_documento:
+        sql: SELECT id, nombre FROM v_clientes WHERE documento = :documento AND telefono10 = :telefono LIMIT 1
+        una_fila: true
+
+  sistema:
+    tipo: rest                      # API del sistema de gestión del cliente
+    url_base: ${SISTEMA_API_URL:-falso}
+    autenticacion:
+      tipo: bearer                  # bearer | encabezado | basica | ninguna
+      token: ${SISTEMA_API_TOKEN:-token-demo-no-es-secreto}
+    timeout: 10
+    operaciones:
+      ver_pedido:
+        metodo: GET
+        ruta: /pedidos/{numero}
+        respuesta: data             # la API envuelve el resultado en {"data": ...}
+        dueno: cliente_id           # si el pedido es de otro cliente, se responde "no encontrado"
+        campos: [numero, fecha, estado, producto, cantidad, total, envio]
+      crear_pedido:
+        metodo: POST
+        ruta: /pedidos
+        cuerpo: {cliente_id: "{cliente_id}", codigo: "{codigo}", cantidad: "{cantidad}"}
+        campos: [numero, estado, total]
+      reservar_turno:
+        metodo: POST
+        ruta: /turnos/reservas
+        cuerpo: {cliente_id: "{cliente_id}", fecha: "{fecha}", hora: "{hora}"}
+        campos: [fecha, hora, profesional]
+
+  planilla:
+    tipo: sheets                    # Google Sheets, solo lectura (cuenta de servicio)
+    planilla_id: ${SHEETS_PLANILLA_ID:-falso}
+    credenciales: ${GOOGLE_CREDENCIALES:-}
+    cache_segundos: 30
+    operaciones:
+      saldo:
+        rango: "'Cuentas corrientes'!A:E"
+        filtro: {cliente_id: "{cliente_id}"}
+        dueno: cliente_id
+        campos: [saldo, vencimiento, ultimo_pago]
+        una_fila: true
+
+# Cómo se identifica a la persona. Por WhatsApp alcanza el teléfono (lo verifica Meta). En la web se piden
+# documento Y teléfono, y los dos tienen que coincidir en el sistema.
+identificacion:
+  adaptador: base
+  por_telefono: cliente_por_telefono
+  por_documento: cliente_por_documento
+
+herramientas:
+  - nombre: consultar_stock
+    descripcion: >
+      Busca un producto por nombre o código y devuelve el stock disponible y el precio actual en pesos.
+      Usala cuando pregunten si hay un producto, cuánto sale o cuántas unidades quedan.
+    adaptador: base
+    operacion: stock_producto
+    parametros:
+      producto: {tipo: texto, min: 2, max: 60, normalizar: true, descripcion: "Nombre o código del producto, ej: yerba"}
+
+  - nombre: turnos_libres
+    descripcion: >
+      Devuelve los turnos libres de un día (fecha, hora y profesional). Usala antes de ofrecer o reservar un turno.
+    adaptador: base
+    operacion: turnos_del_dia
+    parametros:
+      fecha: {tipo: fecha, dias_maximos: 60, descripcion: "Día en formato AAAA-MM-DD"}
+
+  - nombre: estado_pedido
+    descripcion: >
+      Devuelve el estado de un pedido del cliente identificado (estado, fecha, total y envío).
+      Solo muestra pedidos de esa persona.
+    adaptador: sistema
+    operacion: ver_pedido
+    requiere_cliente: true
+    parametros:
+      numero: {tipo: entero, min: 1, max: 99999999, descripcion: "Número de pedido"}
+
+  - nombre: saldo_cuenta
+    descripcion: >
+      Devuelve el saldo de la cuenta corriente del cliente identificado, el próximo vencimiento y el último pago.
+    adaptador: planilla
+    operacion: saldo
+    requiere_cliente: true
+    parametros: {}
+
+  - nombre: crear_pedido
+    descripcion: >
+      Prepara un pedido de un producto para el cliente identificado. NO se crea hasta que la persona lo confirma:
+      el sistema le pide la confirmación. Antes consultá el stock para tener el código del producto.
+    adaptador: sistema
+    operacion: crear_pedido
+    requiere_cliente: true
+    modifica: true
+    confirmacion: "Pedido de {cantidad} unidad(es) del producto {codigo}"
+    respuesta_ok: "Listo, tu pedido quedó registrado con el número {numero} (total {total}). Te avisamos cuando salga."
+    parametros:
+      codigo: {tipo: texto, min: 2, max: 20, patron: "^[A-Za-z0-9-]+$", descripcion: "Código del producto (de consultar_stock)"}
+      cantidad: {tipo: entero, min: 1, max: 50, descripcion: "Cantidad de unidades"}
+
+  - nombre: reservar_turno
+    descripcion: >
+      Prepara la reserva de un turno libre para el cliente identificado. NO se reserva hasta que la persona lo
+      confirma. Antes consultá turnos_libres de ese día.
+    adaptador: sistema
+    operacion: reservar_turno
+    requiere_cliente: true
+    modifica: true
+    confirmacion: "Turno el {fecha} a las {hora}"
+    respuesta_ok: "Listo, tu turno quedó reservado el {fecha} a las {hora} con {profesional}."
+    parametros:
+      fecha: {tipo: fecha, dias_maximos: 60, descripcion: "Día en formato AAAA-MM-DD"}
+      hora: {tipo: hora, descripcion: "Hora en formato HH:MM, ej: 10:30"}
