@@ -1,6 +1,6 @@
 {
   "estado": "listo",
-  "pruebas": "194 pasan, 0 fallan",
+  "pruebas": "196 pasan, 0 fallan",
   "resumen": "Agente de IA en Python + FastAPI + SQLite que responde por WhatsApp (Cloud API, firma HMAC) y por un chat web con datos vivos del sistema del cliente. Herramientas declaradas en herramientas.yaml sobre adaptadores: base SQL de solo lectura limitada a vistas y consultas fijas (SQLite probado; PostgreSQL/MySQL vía SQLAlchemy), API REST con autenticación, reintentos e idempotencia, y Google Sheets. Claude (tool use) u OpenAI (function calling, reasoning_effort none para gpt-6-luna) o IA falsa. Cada cliente ve solo sus datos (identificación por teléfono o documento+teléfono, teléfono compartido = sin identificar, cliente_id puesto por el backend y verificación de dueño), lista blanca y validación de parámetros, acciones que modifican solo con confirmación de la persona, mensajes de una misma conversación procesados de a uno, control de números inventados, topes de rondas, consultas, mensajes y gasto, derivación con resumen y aviso. Panel /admin con conversaciones, auditoría de cada consulta y costo. Revisado por segunda persona: instalación limpia, servidor real con mensajes simultáneos, capturas en 1280 y 390 px y doc oficial releída el 28/11/2026.",
   "pendiente": [
     "No se probó contra las APIs reales de Anthropic, OpenAI, Meta ni Google (no hay claves): solo con transportes falsos que imitan la documentación oficial revisada el 28/11/2026.",

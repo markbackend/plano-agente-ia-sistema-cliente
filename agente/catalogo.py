@@ -133,6 +133,9 @@ class Herramienta:
     modifica: bool = False
     confirmacion: str = ""
     respuesta_ok: str = ""
+    # Antes de pedir la confirmación se consulta otra herramienta de SOLO LECTURA (ej. el producto por código)
+    # para que la persona confirme viendo nombre y precio, y para no preparar nada con un código que no existe.
+    vista_previa: tuple[str, tuple[tuple[str, str], ...]] | None = None
 
     def esquema(self) -> dict:
         """JSON Schema de los parámetros (lo que ve la IA). additionalProperties=false: nada de campos extra."""
@@ -162,6 +165,15 @@ class Herramienta:
 
     def texto_confirmacion(self, valores: dict[str, Any]) -> str:
         return rellenar_texto(self.confirmacion, valores)
+
+
+def _vista_previa(nombre: str, d: dict) -> tuple[str, tuple[tuple[str, str], ...]] | None:
+    vp = d.get("vista_previa")
+    if not vp:
+        return None
+    if not isinstance(vp, dict) or not vp.get("herramienta") or not isinstance(vp.get("parametros", {}), dict):
+        raise ErrorConfigAdaptador(f"Herramienta '{nombre}': vista_previa necesita herramienta y parametros")
+    return str(vp["herramienta"]), tuple((str(k), str(v)) for k, v in (vp.get("parametros") or {}).items())
 
 
 def rellenar_texto(plantilla: str, valores: Any) -> str:
@@ -278,7 +290,7 @@ def cargar_catalogo(ruta: Path, hoy: date, carpeta_datos: Path | None = None,
         h = Herramienta(nombre=nombre, descripcion=str(d.get("descripcion", "")).strip(), adaptador=d["adaptador"],
                         operacion=operacion, parametros=params, requiere_cliente=bool(d.get("requiere_cliente")),
                         modifica=bool(d.get("modifica")), confirmacion=str(d.get("confirmacion", "")),
-                        respuesta_ok=str(d.get("respuesta_ok", "")))
+                        respuesta_ok=str(d.get("respuesta_ok", "")), vista_previa=_vista_previa(nombre, d))
         usados = adaptador.parametros_de(operacion)
         faltan = usados - {p.nombre for p in params} - {"cliente_id"}
         if faltan:
@@ -290,6 +302,12 @@ def cargar_catalogo(ruta: Path, hoy: date, carpeta_datos: Path | None = None,
         if h.modifica and not h.confirmacion:
             raise ErrorConfigAdaptador(f"Herramienta '{nombre}': falta el texto de confirmacion")
         herramientas[nombre] = h
+    for h in herramientas.values():  # la vista previa tiene que ser una herramienta existente y de solo lectura
+        if h.vista_previa:
+            otra = herramientas.get(h.vista_previa[0])
+            if otra is None or otra.modifica:
+                raise ErrorConfigAdaptador(f"Herramienta '{h.nombre}': vista_previa tiene que ser una herramienta de "
+                                           "solo lectura que exista")
 
     ident = crudo.get("identificacion") or {}
     if ident:

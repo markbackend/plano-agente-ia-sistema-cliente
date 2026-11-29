@@ -118,7 +118,8 @@ herramientas:
     operacion: crear_pedido
     requiere_cliente: true
     modifica: true
-    confirmacion: "Pedido de {cantidad} unidad(es) del producto {codigo}"
+    vista_previa: {herramienta: consultar_stock, parametros: {producto: codigo}}
+    confirmacion: "Pedido: {cantidad} x {nombre} a {precio} c/u. Total: {total}"
     respuesta_ok: "Listo, tu pedido quedó registrado con el número {numero} (total {total}). Te avisamos cuando salga."
     parametros:
       codigo: {tipo: texto, min: 2, max: 20, patron: "^[A-Za-z0-9-]+$", descripcion: "Código del producto (de consultar_stock)"}

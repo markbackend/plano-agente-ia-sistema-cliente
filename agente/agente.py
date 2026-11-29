@@ -297,6 +297,25 @@ class Agente:
         return self._decir(conv, texto, ahora)
 
     # ------------------------------------------------------------------ herramientas
+    def _vista_previa(self, h, llamar: dict) -> dict | None:
+        """Consulta (solo lectura) lo que la persona va a confirmar. None si no existe."""
+        otra = self.catalogo.herramientas[h.vista_previa[0]]
+        mapeo = dict(h.vista_previa[1])
+        parametros = {destino: llamar.get(origen) for destino, origen in mapeo.items()}
+        if otra.requiere_cliente:
+            parametros["cliente_id"] = llamar.get("cliente_id")
+        try:
+            datos = self.catalogo.adaptadores[otra.adaptador].ejecutar(otra.operacion, parametros)
+        except NoEncontrado:
+            return None
+        filas = datos if isinstance(datos, list) else [datos] if isinstance(datos, dict) else []
+        # Si la consulta devuelve varias filas (búsqueda), se toma la que coincide exacto con el valor pedido.
+        for fila in filas:
+            if isinstance(fila, dict) and any(str(fila.get(origen, "")).upper() == str(llamar.get(origen, "")).upper()
+                                              for origen in mapeo.values()):
+                return fila
+        return None
+
     def _ejecutar(self, conv: dict, ll: Llamada, ahora: datetime) -> tuple[str, bool, str | None]:
         """Valida y ejecuta una llamada. Devuelve (resultado para la IA, es_error, texto de confirmación o None)."""
         cid = conv["id"]
@@ -324,7 +343,20 @@ class Agente:
             llamar["cliente_id"] = int(cid_sistema) if str(cid_sistema).isdigit() else cid_sistema
 
         if h.modifica:  # no se ejecuta: se prepara y se pide confirmación a la persona
-            texto = rellenar_texto(h.confirmacion, para_mostrar(params))
+            valores = dict(params)
+            if h.vista_previa:
+                previa = self._vista_previa(h, llamar)
+                if previa is None:
+                    self.almacen.llamada(cid, h.nombre, params, None, "rechazada", "no existe (vista previa)", None, ahora)
+                    return resultado_para_ia(False, mensaje="No existe en el sistema (revisá el código con la consulta "
+                                                            "correspondiente). No se preparó nada."), True, None
+                valores = {**previa, **params}
+                if "precio" in previa and "cantidad" in params:
+                    try:
+                        valores["total"] = str(Decimal(str(previa["precio"])) * int(params["cantidad"]))
+                    except Exception:  # noqa: BLE001 - sin total si el precio no es un número
+                        pass
+            texto = rellenar_texto(h.confirmacion, para_mostrar(valores))
             lid = self.almacen.llamada(cid, h.nombre, params, None, "pendiente", "esperando confirmación", None, ahora)
             self.almacen.guardar_pendiente(cid, h.nombre, params, uuid.uuid4().hex, texto,
                                            ahora + timedelta(minutes=self.config.minutos_confirmacion), lid)
