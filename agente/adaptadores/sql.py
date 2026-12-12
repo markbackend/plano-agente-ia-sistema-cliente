@@ -125,6 +125,8 @@ class AdaptadorSQL:
         self.max_filas = max_filas
         self.segundos_maximos = segundos_maximos
         vistas = {v.lower() for v in vistas_permitidas}
+        self.vistas = [str(v) for v in vistas_permitidas]  # para la prueba de primera conexión
+        self.url = url
         self.consultas: dict[str, dict] = {}
         for op, decl in (consultas or {}).items():
             decl = decl if isinstance(decl, dict) else {"sql": decl}
@@ -151,6 +153,10 @@ class AdaptadorSQL:
         con = sqlite3.connect(uri, uri=True, check_same_thread=False)
         con.execute("PRAGMA query_only = ON")
         return con
+
+    def dueno_de(self, operacion: str) -> str | None:
+        """Campo `dueno:` de la operación (si lo tiene, la herramienta necesita cliente identificado)."""
+        return self.consultas[operacion].get("dueno") or None
 
     def operaciones(self) -> set[str]:
         return set(self.consultas)

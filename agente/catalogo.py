@@ -242,7 +242,7 @@ def _crear_adaptador(nombre: str, d: dict, hoy: date, datos: Path, catalogo: dic
         if url == "falso":
             from .simulado import ApiFalsa
             catalogo["_api_falsa"] = api = ApiFalsa(_base_demo(catalogo, datos, hoy))
-            url, http = "http://sistema-simulado.local", httpx.Client(transport=httpx.MockTransport(api.manejar))
+            url, http = "https://sistema-simulado.local", httpx.Client(transport=httpx.MockTransport(api.manejar))
         return AdaptadorREST(nombre, url, d.get("operaciones") or {}, d.get("autenticacion"),
                              float(d.get("timeout", 10)), http)
     if tipo == "sheets":
@@ -296,7 +296,14 @@ def cargar_catalogo(ruta: Path, hoy: date, carpeta_datos: Path | None = None,
         if faltan:
             raise ErrorConfigAdaptador(f"Herramienta '{nombre}': la operación usa {sorted(faltan)} y no están declarados")
         if "cliente_id" in usados and not h.requiere_cliente:
-            raise ErrorConfigAdaptador(f"Herramienta '{nombre}': usa cliente_id, tiene que tener requiere_cliente: true")
+            raise ErrorConfigAdaptador(f"Herramienta '{nombre}': la operación '{operacion}' usa cliente_id. "
+                                       f"Arreglo: agregá requiere_cliente: true en la herramienta {nombre}")
+        # dueno: sin cliente identificado todo se descarta y la herramienta respondería siempre "no encontrado"
+        dueno = getattr(adaptador, "dueno_de", lambda _: None)(operacion)
+        if dueno and not h.requiere_cliente:
+            raise ErrorConfigAdaptador(f"Herramienta '{nombre}': la operación '{operacion}' tiene dueno: {dueno} y sin "
+                                       f"cliente identificado respondería siempre 'no encontrado'. "
+                                       f"Arreglo: agregá requiere_cliente: true en la herramienta {nombre}")
         if getattr(adaptador, "es_escritura", lambda _: False)(operacion) and not h.modifica:
             raise ErrorConfigAdaptador(f"Herramienta '{nombre}': la operación modifica datos, tiene que tener modifica: true")
         if h.modifica and not h.confirmacion:

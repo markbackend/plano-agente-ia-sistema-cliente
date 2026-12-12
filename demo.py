@@ -25,7 +25,7 @@ from agente import simulador
 from agente.almacen import Almacen
 from agente.app import crear_app
 from agente.catalogo import cargar_catalogo
-from agente.config import RAIZ, Config
+from agente.config import HERRAMIENTAS_DEMO, Config
 from agente.ia import ProveedorFalso
 from agente.whatsapp import ClienteConsola
 
@@ -37,7 +37,7 @@ def servidor(escribir=print) -> None:
     config = replace(Config(), base_datos=carpeta / "agente.db", admin_clave="demo", whatsapp_app_secret=SECRETO_DEMO,
                      nombre_negocio="Almacén Demo", dueno_telefono="5491199999999")
     hoy = datetime.now(timezone.utc).astimezone(ZoneInfo(config.zona_horaria)).date()
-    catalogo = cargar_catalogo(RAIZ / "herramientas.yaml", hoy, carpeta, entorno={})
+    catalogo = cargar_catalogo(HERRAMIENTAS_DEMO, hoy, carpeta, entorno={})
     wa = ClienteConsola()
     app = crear_app(config, ProveedorFalso(), Almacen(config.base_datos), catalogo, wa)
     c = TestClient(app)

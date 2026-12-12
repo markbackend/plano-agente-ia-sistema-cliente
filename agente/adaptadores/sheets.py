@@ -84,6 +84,10 @@ class AdaptadorSheets:
                             "una_fila": bool(d.get("una_fila", False)), "dueno": d.get("dueno"),
                             "max_filas": int(d.get("max_filas", 20))}
 
+    def dueno_de(self, operacion: str) -> str | None:
+        """Campo `dueno:` de la operación (si lo tiene, la herramienta necesita cliente identificado)."""
+        return self.ops[operacion].get("dueno") or None
+
     def operaciones(self) -> set[str]:
         return set(self.ops)
 

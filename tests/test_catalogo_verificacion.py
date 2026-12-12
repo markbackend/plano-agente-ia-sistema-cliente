@@ -101,7 +101,7 @@ def test_variables_del_entorno_con_valor_por_defecto():
 
 def test_yaml_real_con_variables_reales_de_ejemplo(tmp_path, monkeypatch):
     with pytest.raises(ErrorConfigAdaptador, match="GOOGLE_CREDENCIALES"):
-        cargar_catalogo(RAIZ / "herramientas.yaml", HOY, tmp_path, entorno={"SHEETS_PLANILLA_ID": "abc123"})
+        cargar_catalogo(RAIZ / "ejemplos" / "herramientas_demo.yaml", HOY, tmp_path, entorno={"SHEETS_PLANILLA_ID": "abc123"})
 
 
 # ---------------------------------------------------------------- verificación de respuestas

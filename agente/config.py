@@ -7,6 +7,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 RAIZ = Path(__file__).resolve().parent.parent
+# Herramientas del sistema SIMULADO (demo, simulador y pruebas). El herramientas.yaml de la raíz es el del cliente:
+# si el demo usara ese, al adaptarlo correría contra la base simulada y fallaría ("no such table").
+HERRAMIENTAS_DEMO = RAIZ / "ejemplos" / "herramientas_demo.yaml"
 
 
 class ErrorConfig(ValueError):

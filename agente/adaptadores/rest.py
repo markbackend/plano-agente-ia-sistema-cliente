@@ -13,10 +13,11 @@ codifican (`../` no escapa) y el cuerpo se arma con una plantilla fija.
 import base64
 import logging
 import random
+import re
 import string
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -45,6 +46,10 @@ def _rellenar(plantilla: Any, valores: dict[str, Any]) -> Any:
     return plantilla
 
 
+def _es_local(url: str) -> bool:
+    return url.startswith("http://") and (urlsplit(url).hostname or "") in ("localhost", "127.0.0.1", "::1")
+
+
 def _segmento(valor: Any) -> str:
     texto = str(valor)
     if texto in ("", ".", ".."):
@@ -57,14 +62,20 @@ class AdaptadorREST:
                  timeout: float = 10, http: httpx.Client | None = None, max_espera_reintento: float = 3):
         if not url_base:
             raise ErrorConfigAdaptador(f"Adaptador '{nombre}': falta url_base")
-        if not url_base.startswith(("https://", "http://")):
-            raise ErrorConfigAdaptador(f"Adaptador '{nombre}': url_base tiene que empezar con https://")
+        if not url_base.startswith("https://") and not _es_local(url_base):
+            # Con http:// el token viaja sin cifrar. Solo se acepta para un servidor de pruebas en la misma PC.
+            arreglo = "https://" + re.sub(r"^[a-zA-Z]+://", "", url_base)
+            raise ErrorConfigAdaptador(f"Adaptador '{nombre}': url_base tiene que empezar con https:// (vale "
+                                       f"'{url_base}'). Arreglo: poné SISTEMA_API_URL={arreglo} en el .env (o "
+                                       f"url_base: {arreglo} en herramientas.yaml)")
         self.nombre = nombre
         self.url_base = url_base.rstrip("/")
         self.http = http or httpx.Client(timeout=timeout, follow_redirects=False)
         self.max_espera = max_espera_reintento
         self.encabezados = {"Accept": "application/json", "User-Agent": "agente-ia/1.0"}
         self.encabezados.update(self._autenticacion(autenticacion or {"tipo": "ninguna"}))
+        self.tipo_autenticacion = str((autenticacion or {}).get("tipo", "ninguna")).lower()
+        self.timeout = timeout
         self.ops: dict[str, dict] = {}
         for op, d in (operaciones or {}).items():
             metodo = str(d.get("metodo", "GET")).upper()
@@ -113,6 +124,10 @@ class AdaptadorREST:
 
         juntar([d["ruta"], d["consulta"], d["cuerpo"]])
         return nombres
+
+    def dueno_de(self, operacion: str) -> str | None:
+        """Campo `dueno:` de la operación (si lo tiene, la herramienta necesita cliente identificado)."""
+        return self.ops[operacion].get("dueno") or None
 
     def es_escritura(self, operacion: str) -> bool:
         return self.ops[operacion]["metodo"] != "GET"

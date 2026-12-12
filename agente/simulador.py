@@ -4,6 +4,9 @@
     python -m agente.simulador --falsa    -> siempre la IA falsa (sin internet ni claves)
     python -m agente.simulador --guion    -> corre una conversación de ejemplo y muestra la auditoría
 
+Con --falsa y --guion usa ejemplos/herramientas_demo.yaml (el sistema simulado), aunque herramientas.yaml ya esté
+adaptado al cliente. Sin esas opciones usa el de HERRAMIENTAS del .env. Para elegir otro: --herramientas <ruta>.
+
 Comandos:
     /whatsapp <tel>          hablar como ese número de WhatsApp (se identifica solo si está en el sistema)
     /web                     conversación nueva por la web (sin identificar)
@@ -48,25 +51,29 @@ GUION = [
 ]
 
 
-def armar(forzar_falsa: bool, carpeta: Path) -> tuple[Agente, str]:
+def armar(forzar_falsa: bool, carpeta: Path, herramientas: Path | None = None) -> tuple[Agente, str]:
     config = cfg.cargar()
+    if herramientas is None:
+        herramientas = cfg.HERRAMIENTAS_DEMO if forzar_falsa else config.herramientas
     from zoneinfo import ZoneInfo
     zona = ZoneInfo(config.zona_horaria)
     hoy = lambda: datetime.now(timezone.utc).astimezone(zona).date()  # noqa: E731
-    catalogo = cargar_catalogo(config.herramientas, hoy(), carpeta)
+    catalogo = cargar_catalogo(herramientas, hoy(), carpeta)
     if forzar_falsa or config.proveedor_ia == "falso":
         ia, descripcion = ProveedorFalso(hoy=hoy), "IA falsa (sin internet ni claves)"
     else:
         ia = crear_proveedor(config, hoy=hoy)
         descripcion = f"IA real: {ia.nombre} {ia.modelo}"
     almacen = Almacen(carpeta / "simulador.db")
-    return Agente(config, catalogo, ia, almacen), descripcion
+    return Agente(config, catalogo, ia, almacen), f"{descripcion}; herramientas: {Path(herramientas).name}"
 
 
 def main(argv: list[str] | None = None, leer=input, escribir=print) -> int:
     parser = argparse.ArgumentParser(description="Simulador del agente de IA conectado al sistema del cliente")
     parser.add_argument("--falsa", action="store_true", help="usar la IA falsa aunque haya clave en el .env")
     parser.add_argument("--guion", action="store_true", help="correr la conversación de ejemplo y salir")
+    parser.add_argument("--herramientas", type=Path, help="herramientas.yaml a usar (por defecto: el de ejemplo con "
+                        "--falsa/--guion, el del .env si no)")
     args = parser.parse_args(argv)
     for flujo in (sys.stdout, sys.stdin):  # la consola de Windows a veces no usa UTF-8
         try:
@@ -76,11 +83,11 @@ def main(argv: list[str] | None = None, leer=input, escribir=print) -> int:
     logging.basicConfig(level=logging.ERROR, format="   [log] %(levelname)s %(name)s: %(message)s")
     carpeta = Path(tempfile.mkdtemp(prefix="agente-sim-"))
     try:
-        agente, descripcion = armar(args.falsa or args.guion, carpeta)
+        agente, descripcion = armar(args.falsa or args.guion, carpeta, args.herramientas)
     except (cfg.ErrorConfig, ErrorIA, ErrorConfigAdaptador) as e:
         escribir(f"Error de configuración: {e}")
         return 1
-    escribir(f"Simulador del agente ({descripcion}). Sistema del cliente: el simulado de agente/simulado.py")
+    escribir(f"Simulador del agente ({descripcion}). Con url 'falso' el sistema es el simulado de agente/simulado.py")
     almacen = agente.almacen
     actual = {"canal": "whatsapp", "quien": "5491155550001"}
 

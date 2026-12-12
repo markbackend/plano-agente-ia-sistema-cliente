@@ -16,7 +16,7 @@ sys.path.insert(0, str(RAIZ))
 from agente.agente import Agente  # noqa: E402
 from agente.almacen import Almacen  # noqa: E402
 from agente.catalogo import cargar_catalogo  # noqa: E402
-from agente.config import Config  # noqa: E402
+from agente.config import HERRAMIENTAS_DEMO, Config  # noqa: E402
 from agente.ia import Llamada, ProveedorFalso, RespuestaIA  # noqa: E402
 
 INICIO = datetime(2026, 11, 28, 15, 0, tzinfo=timezone.utc)  # sábado 28/11/2026, 12:00 en Argentina
@@ -68,7 +68,7 @@ def texto(t: str) -> RespuestaIA:
 @pytest.fixture
 def config(tmp_path) -> Config:
     return replace(Config(), base_datos=tmp_path / "agente.db", admin_clave="clave-de-prueba",
-                   herramientas=RAIZ / "herramientas.yaml", prompt_sistema=RAIZ / "prompt_sistema.md",
+                   herramientas=HERRAMIENTAS_DEMO, prompt_sistema=RAIZ / "prompt_sistema.md",
                    nombre_negocio="Almacén Demo", whatsapp_app_secret=SECRETO_APP_PRUEBA, whatsapp_verify_token=VERIFICACION_PRUEBA,
                    dueno_telefono="5491199999999")
 
@@ -80,7 +80,7 @@ def reloj() -> Reloj:
 
 @pytest.fixture
 def catalogo(tmp_path):
-    return cargar_catalogo(RAIZ / "herramientas.yaml", HOY, tmp_path, entorno={})
+    return cargar_catalogo(HERRAMIENTAS_DEMO, HOY, tmp_path, entorno={})
 
 
 @pytest.fixture
