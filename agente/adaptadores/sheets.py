@@ -10,6 +10,7 @@ Por eso cada rango se guarda en memoria unos segundos (`cache_segundos`) y se re
 
 import logging
 import random
+import re
 import threading
 import time
 import unicodedata
@@ -18,7 +19,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .base import ErrorAdaptador, ErrorConfigAdaptador, NoEncontrado, filtrar_campos, verificar_dueno
+from .base import ErrorAdaptador, ErrorConfigAdaptador, NoEncontrado, filtrar_campos, mismo_valor, verificar_dueno
 from .rest import _rellenar
 
 log = logging.getLogger("agente.sheets")
@@ -32,6 +33,29 @@ def normalizar(valor: Any) -> str:
     texto = unicodedata.normalize("NFKD", str(valor if valor is not None else ""))
     texto = "".join(c for c in texto if not unicodedata.combining(c))
     return " ".join(texto.casefold().split())
+
+
+def clave_columna(titulo: Any) -> str:
+    """'Último pago ', 'ULTIMO PAGO' y 'ultimo_pago' dan 'ultimo_pago'."""
+    return re.sub(r"[^a-z0-9]+", "_", normalizar(titulo)).strip("_")
+
+
+def emparejar_columnas(titulos: list[str], usadas: list[str]) -> tuple[dict[str, str], list[str]]:
+    """Empareja las columnas de herramientas.yaml con los títulos de la fila 1 sin mirar mayúsculas, tildes ni
+    espacios. Devuelve {título real: nombre del yaml} y las columnas que no están."""
+    por_clave: dict[str, str] = {}
+    for t in titulos:
+        por_clave.setdefault(clave_columna(t), t)
+    renombrar, faltan = {}, []
+    for u in dict.fromkeys(c for c in usadas if c):
+        if u in titulos:
+            continue
+        real = por_clave.get(clave_columna(u))
+        if real is None:
+            faltan.append(u)
+        else:
+            renombrar[real] = u
+    return renombrar, faltan
 
 
 class TokenCuentaServicio:
@@ -134,10 +158,15 @@ class AdaptadorSheets:
             filas: list[dict] = []
         else:
             titulos = [str(t).strip() for t in valores[0]]
+            renombrar, faltan = emparejar_columnas(titulos, [*d["filtro"], d["dueno"], *(d["campos"] or [])])
+            if faltan:  # no es "no encontrado": la operación está mal declarada y respondería eso siempre
+                raise ErrorAdaptador(f"La planilla no tiene la columna {', '.join(faltan)} en la fila 1 de {d['rango']} "
+                                     f"(hay: {', '.join(titulos)}). Correr python -m agente.primera_conexion")
+            titulos = [renombrar.get(t, t) for t in titulos]
             # Google omite las celdas vacías del final de cada fila: se completan con "".
             filas = [dict(zip(titulos, list(f) + [""] * (len(titulos) - len(f)))) for f in valores[1:]]
         filtro = {col: normalizar(_rellenar(v, parametros)) for col, v in d["filtro"].items()}
-        elegidas = [f for f in filas if all(normalizar(f.get(col)) == v for col, v in filtro.items())]
+        elegidas = [f for f in filas if all(mismo_valor(normalizar(f.get(col)), v) for col, v in filtro.items())]
         elegidas = verificar_dueno(elegidas[: d["max_filas"]], d["dueno"], parametros.get("cliente_id"))
         elegidas = filtrar_campos(elegidas, d["campos"])
         if d["una_fila"]:

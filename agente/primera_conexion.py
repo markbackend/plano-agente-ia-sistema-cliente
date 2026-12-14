@@ -2,17 +2,20 @@
 
     python -m agente.primera_conexion
     python -m agente.primera_conexion --valor numero=1001        (un número real para el GET de la API)
+    python -m agente.primera_conexion --valor telefono="011 15 5555-0001"   (celular de un cliente real)
     python -m agente.primera_conexion --herramientas otra.yaml
 
 Usa el .env y herramientas.yaml del cliente y prueba, una por una:
 - la base SQL: que cada vista de `vistas_permitidas` exista y se pueda leer, y que cada consulta corra;
 - la API REST: un GET por cada operación GET, con la autenticación configurada; que la respuesta sea JSON y traiga
   `respuesta:`, `dueno:` y `campos:`;
-- la planilla de Google: que se pueda leer cada rango y que la fila 1 tenga las columnas que se usan.
+- la planilla de Google: que se pueda leer cada rango y que la fila 1 tenga las columnas que se usan;
+- la identificación: con --valor telefono=<celular de un cliente real>, que ese cliente se encuentre.
 Por cada cosa que falla dice el PASO exacto a hacer. Devuelve 0 si todo anda, 1 si algo falla.
 """
 
 import argparse
+import difflib
 import re
 import sys
 import tempfile
@@ -27,11 +30,12 @@ import httpx
 import yaml
 
 from . import config as cfg
-from .adaptadores.base import ErrorConfigAdaptador
+from .adaptadores.base import ErrorAdaptador, ErrorConfigAdaptador, NoEncontrado, obtener
 from .adaptadores.rest import AdaptadorREST, _rellenar, _segmento
-from .adaptadores.sheets import URL_API, AdaptadorSheets
+from .adaptadores.sheets import URL_API, AdaptadorSheets, clave_columna, emparejar_columnas
 from .adaptadores.sql import AdaptadorSQL, parametros_de
-from .catalogo import cargar_catalogo, sustituir_variables
+from .agente import Agente
+from .catalogo import Catalogo, cargar_catalogo, sustituir_variables
 
 
 @dataclass
@@ -60,8 +64,8 @@ def _usuario_sql(url: str) -> str:
 def _paso_sql(error: str, objeto: str, usuario: str) -> str:
     e = error.lower()
     if "no module named" in e or "can't load plugin" in e:
-        return ("falta el driver de la base: agregá psycopg[binary] (PostgreSQL) o pymysql (MySQL) a requirements.txt "
-                "y corré pip install -r requirements.txt")
+        return ("falta el driver de la base: agregá psycopg[binary] (PostgreSQL), pymysql (MySQL) o pyodbc (SQL "
+                "Server) a requirements.txt y corré pip install -r requirements.txt")
     if "password" in e or "access denied" in e or "authentication" in e:
         return "la base rechazó usuario o clave: revisá SISTEMA_SQL_URL en el .env (usuario:clave@host:puerto/base)"
     if ("could not connect" in e or "connection refused" in e or "timed out" in e or "timeout" in e
@@ -82,6 +86,11 @@ def _paso_sql(error: str, objeto: str, usuario: str) -> str:
     return "mandale este error al informático del cliente"
 
 
+def una_fila(backend: str, vista: str) -> str:
+    """SQL Server no tiene LIMIT."""
+    return f"SELECT TOP 1 * FROM {vista}" if backend == "mssql" else f"SELECT * FROM {vista} LIMIT 1"
+
+
 def probar_sql(nombre: str, ad: AdaptadorSQL) -> list[Resultado]:
     from sqlalchemy import text
     from sqlalchemy.exc import SQLAlchemyError
@@ -100,7 +109,7 @@ def probar_sql(nombre: str, ad: AdaptadorSQL) -> list[Resultado]:
             continue
         try:
             with ad.motor.connect() as con:
-                r = con.execute(text(f"SELECT * FROM {vista} LIMIT 1"))
+                r = con.execute(text(una_fila(getattr(ad, "backend", ""), vista)))
                 columnas, filas = list(r.keys()), r.fetchall()
         except SQLAlchemyError as e:
             error = str(e.__cause__ or e).splitlines()[0][:200]
@@ -126,6 +135,9 @@ def probar_sql(nombre: str, ad: AdaptadorSQL) -> list[Resultado]:
 
 
 # ---------------------------------------------------------------- API REST
+
+_FALTA = object()
+
 
 def _claves(datos: Any) -> list[str]:
     if isinstance(datos, dict):
@@ -205,19 +217,22 @@ def probar_rest(nombre: str, ad: AdaptadorREST, valores: dict[str, str]) -> list
                                  "SISTEMA_API_URL apunta a una página web y no a la API: pedí la URL de la API"))
             continue
         if d["respuesta"]:
-            if not isinstance(datos, dict) or d["respuesta"] not in datos:
+            if not isinstance(datos, dict) or obtener(datos, d["respuesta"], _FALTA) is _FALTA:
                 vinieron = _claves(datos)
                 res.append(Resultado("falla", que, f"la respuesta no trae '{d['respuesta']}' (trae: "
                                                    f"{', '.join(vinieron) or 'una lista'})",
                                      f"en la operación {op} cambiá respuesta: {d['respuesta']} por la clave que "
                                      f"envuelve los datos, o borrala si no envuelve"))
                 continue
-            datos = datos[d["respuesta"]]
+            datos = obtener(datos, d["respuesta"])
         claves = _claves(datos)
-        faltan = [c for c in [d["dueno"], *(d["campos"] or [])] if c and claves and c not in claves]
+        muestra = datos[0] if isinstance(datos, list) and datos else datos
+        faltan = [c for c in [d["dueno"], *(d["campos"] or [])]
+                  if c and claves and obtener(muestra, c, _FALTA) is _FALTA]
         if faltan:
             res.append(Resultado("falla", que, f"no vienen {', '.join(faltan)} (vienen: {', '.join(claves)})",
-                                 f"en la operación {op} usá los nombres reales en campos: y dueno:"))
+                                 f"en la operación {op} usá los nombres reales en campos: y dueno: (si vienen "
+                                 f"adentro de otro objeto, con punto: cliente.id)"))
             continue
         res.append(Resultado("ok", que, f"responde {codigo}" + (f"; campos: {', '.join(claves)}" if claves else "")))
     return res
@@ -271,15 +286,60 @@ def probar_sheets(nombre: str, ad: AdaptadorSheets) -> list[Resultado]:
                                  "la fila 1 del rango tiene que tener los títulos: revisá las columnas (ej. A:F)"))
             continue
         titulos = [str(t).strip() for t in valores[0]]
-        usadas = [*d["filtro"], d["dueno"], *(d["campos"] or [])]
-        faltan = [c for c in dict.fromkeys(usadas) if c and c not in titulos]
+        _, faltan = emparejar_columnas(titulos, [*d["filtro"], d["dueno"], *(d["campos"] or [])])
         if faltan:
             res.append(Resultado("falla", que, f"faltan las columnas {', '.join(faltan)} en la fila 1 (hay: "
-                                               f"{', '.join(titulos)})",
-                                 "poné en filtro:/campos:/dueno: los títulos exactos de la fila 1, o ampliá el rango"))
+                                               f"{', '.join(titulos)})", _paso_columnas(op, faltan, titulos)))
             continue
         res.append(Resultado("ok", que, f"se lee; {len(valores) - 1} filas; columnas: {', '.join(titulos)}"))
     return res
+
+
+def _paso_columnas(op: str, faltan: list[str], titulos: list[str]) -> str:
+    """El cambio exacto en herramientas.yaml: 'cambiá cliente_id por 'Nro de cliente''."""
+    claves = {clave_columna(t): t for t in reversed(titulos) if t}
+    cambios, sin_par = [], []
+    for c in faltan:
+        parecida = difflib.get_close_matches(clave_columna(c), list(claves), n=1, cutoff=0.5)
+        (cambios.append(f"{c} por '{claves[parecida[0]]}'") if parecida else sin_par.append(c))
+    paso = f"en la operación {op} (filtro:, dueno: y campos:) cambiá " + ", ".join(cambios) if cambios else ""
+    if sin_par:
+        paso += ("; " if paso else "") + (f"{', '.join(sin_par)} no se parece a ningún título: poné uno de "
+                                          f"{', '.join(repr(t) for t in titulos if t)} o ampliá el rango")
+    return paso
+
+
+# ---------------------------------------------------------------- identificación
+
+def probar_identificacion(catalogo: Catalogo, valores: dict[str, str]) -> list[Resultado]:
+    """Busca un cliente real por su celular, como lo hace el agente cuando escribe por WhatsApp."""
+    ident = catalogo.identificacion or {}
+    if not ident.get("por_telefono"):
+        return []
+    que = f"identificación por teléfono ({ident['por_telefono']})"
+    if not valores.get("telefono"):
+        return [Resultado("aviso", que, "no se probó",
+                          'probá con el celular de un cliente real: --valor telefono="011 15 5555-0001"')]
+    tel = Agente.telefono10(valores["telefono"])
+    try:
+        filas = catalogo.adaptadores[ident["adaptador"]].ejecutar(ident["por_telefono"], {"telefono": tel})
+    except NoEncontrado:
+        filas = []
+    except ErrorAdaptador as e:
+        return [Resultado("falla", que, str(e)[:200], "arreglá primero las fallas de arriba")]
+    filas = filas if isinstance(filas, list) else [filas]
+    if not filas:
+        return [Resultado("falla", que, f"no aparece ningún cliente con telefono = {tel}",
+                          f"el agente busca los 10 dígitos {tel} (código de área + número, sin 0, sin 15 y sin 54 9). "
+                          f"Mirá cómo está cargado ese teléfono en el sistema; si está con 0 o 15 (ej. 011 15 ...), la "
+                          f"vista tiene que devolver {tel} en la columna que compara la consulta {ident['por_telefono']}")]
+    if len(filas) > 1:
+        return [Resultado("aviso", que, f"{len(filas)} clientes tienen el teléfono {tel}: no se identifica a ninguno",
+                          "normal si es un teléfono compartido; probá con otro cliente")]
+    if not isinstance(filas[0], dict) or filas[0].get("id") is None:
+        return [Resultado("falla", que, f"la consulta no devuelve la columna id (devuelve: {', '.join(_claves(filas))})",
+                          f"en la consulta {ident['por_telefono']} poné SELECT <columna del id> AS id, <nombre> AS nombre")]
+    return [Resultado("ok", que, f"{tel} identifica a {filas[0].get('nombre') or filas[0]['id']}")]
 
 
 # ---------------------------------------------------------------- todo junto
@@ -343,7 +403,9 @@ def main(argv: list[str] | None = None, escribir: Callable[[str], None] = print)
         escribir(Resultado("falla", f"{ruta.name} no carga", " ".join(str(e).split()),
                            "corregí herramientas.yaml (el mensaje dice qué) y volvé a correr esto").texto())
         return 1
-    resultados = probar_adaptadores(catalogo.adaptadores, _valores(args.valor), simulados(ruta))
+    valores = _valores(args.valor)
+    resultados = probar_adaptadores(catalogo.adaptadores, valores, simulados(ruta))
+    resultados += probar_identificacion(catalogo, valores)
     for r in resultados:
         escribir(r.texto())
     fallas = sum(r.estado == "falla" for r in resultados)

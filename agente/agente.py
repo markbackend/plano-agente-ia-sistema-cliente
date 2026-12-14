@@ -33,6 +33,10 @@ from .verificacion import numeros_sin_respaldo, parece_inyeccion, resultado_para
 
 log = logging.getLogger("agente")
 
+# Códigos de área argentinos de 3 dígitos (el 11 es el único de 2; el resto, de 4). Sirven para sacar el 15.
+_AREAS_3 = {"220", "221", "223", "230", "236", "237", "249", "260", "261", "263", "264", "266", "280", "291", "294",
+            "297", "298", "299", "336", "341", "342", "343", "345", "348", "351", "353", "358", "362", "364", "370",
+            "376", "379", "380", "381", "383", "385", "387", "388"}
 DERIVAR = "derivar_a_persona"
 DEF_DERIVAR = {"nombre": DERIVAR,
                "descripcion": "Pasa la conversación a una persona del equipo, con un motivo corto. Usala si la persona "
@@ -130,8 +134,24 @@ class Agente:
 
     @staticmethod
     def telefono10(telefono: str) -> str:
-        """Últimos 10 dígitos: '5491155550001' (WhatsApp) y '11 5555-0001' (sistema) quedan iguales."""
-        return re.sub(r"\D", "", telefono or "")[-10:]
+        """Los 10 dígitos de un celular argentino (área + número, sin 54, 9, 0 ni 15).
+
+        '5491155550001' (WhatsApp), '11 5555-0001' y '011 15 5555-0001' dan '1155550001';
+        '0351 15 555-1234' da '3515551234'. De otro país: los últimos 10 dígitos.
+        """
+        d = re.sub(r"\D", "", telefono or "")
+        if d.startswith("00"):
+            d = d[2:]
+        if d.startswith("54") and len(d) >= 12:
+            d = d[2:]
+            if d.startswith("9") and len(d) in (11, 13):
+                d = d[1:]
+        d = d.removeprefix("0")
+        if len(d) == 12:  # con el 15 después del código de área
+            area = 2 if d.startswith("11") else 3 if d[:3] in _AREAS_3 else 4
+            if d[area:area + 2] == "15":
+                d = d[:area] + d[area + 2:]
+        return d[-10:]
 
     def identificar_por_telefono(self, conversacion_id: int, telefono: str) -> bool:
         """WhatsApp: el número lo verifica Meta, así que alcanza con buscarlo en el sistema."""

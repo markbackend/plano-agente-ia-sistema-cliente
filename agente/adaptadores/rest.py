@@ -22,7 +22,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from .base import (ErrorAdaptador, ErrorConfigAdaptador, NoEncontrado, Rechazado, ResultadoIncierto, a_json,
-                   filtrar_campos, verificar_dueno)
+                   filtrar_campos, obtener, verificar_dueno)
 
 log = logging.getLogger("agente.rest")
 
@@ -193,7 +193,7 @@ class AdaptadorREST:
             except ValueError as e:
                 raise ErrorAdaptador(f"{self.nombre} {operacion}: la respuesta no es JSON") from e
         if d["respuesta"] and isinstance(datos, dict):
-            datos = datos.get(d["respuesta"])
+            datos = obtener(datos, d["respuesta"])  # "data" o anidado: "data.pedido"
         datos = verificar_dueno(a_json(datos), d["dueno"], parametros.get("cliente_id"))
         return filtrar_campos(datos, d["campos"])
 

@@ -201,14 +201,15 @@ los que aparecieron al adaptarlo (demo con el yaml del cliente, API por http, `d
 Con el `.env` y `herramientas.yaml` ya completos, antes de enchufar la IA:
 
 ```
-.venv\Scripts\python.exe -m agente.primera_conexion --valor numero=<un pedido real>
+.venv\Scripts\python.exe -m agente.primera_conexion --valor numero=<un pedido real> --valor telefono="<celular de un cliente real>"
 ```
 
 Solo lee (nunca manda un POST): abre cada vista de `vistas_permitidas` y corre cada consulta, hace un GET a cada
 operación GET de la API con su autenticación y lee cada rango de la planilla. Cada falla dice el paso exacto
 (por ejemplo "pedile al informático: GRANT SELECT ON agente_stock TO lector;", "revisá SISTEMA_API_TOKEN...",
 "compartí la planilla como Lector con agente@...iam.gserviceaccount.com"). Arreglar la primera falla y volver a
-correr hasta que dé 0 fallas. Los AVISO de "sistema SIMULADO" quieren decir que esa conexión sigue en `falso`.
+correr hasta que dé 0 fallas. Con `--valor telefono=` también busca a ese cliente como lo hace WhatsApp y, si no lo
+encuentra, dice qué 10 dígitos busca (los teléfonos con 0 o 15 cargados así en el sistema son la causa más común). Los AVISO de "sistema SIMULADO" quieren decir que esa conexión sigue en `falso`.
 Las operaciones que modifican (POST) se prueban con el cliente, con un pedido que él pueda anular.
 
 La API tiene que ser `https://` (el token viaja en cada pedido); `http://` solo se acepta para `localhost`.
@@ -221,17 +222,25 @@ La API tiene que ser `https://` (el token viaja en cada pedido); `http://` solo 
    sobre **vistas** creadas para el agente (sin costos, notas internas ni datos de otros clientes). Ejemplo PostgreSQL:
    `CREATE VIEW agente_stock AS SELECT codigo, nombre, stock, precio FROM productos;`
    `GRANT SELECT ON agente_stock TO agente_lector;`. Poner la URL en `SISTEMA_SQL_URL`
-   (`postgresql+psycopg://...` y agregar `psycopg[binary]` a requirements; MySQL: `mysql+pymysql://...` y `pymysql`).
-   Listar esas vistas en `vistas_permitidas` y escribir las consultas en `consultas:`.
+   (`postgresql+psycopg://...` y agregar `psycopg[binary]` a requirements; MySQL: `mysql+pymysql://...` y `pymysql`;
+   SQL Server, por ejemplo Tango: `mssql+pyodbc://...?driver=ODBC+Driver+18+for+SQL+Server` y `pyodbc`).
+   Listar esas vistas en `vistas_permitidas` y escribir las consultas en `consultas:`. Al cargar se revisa el dialecto:
+   en MySQL `||` no une textos (va `CONCAT`) y SQL Server no tiene `LIMIT` (va `SELECT TOP n`); el error trae la
+   consulta ya corregida para copiar. Si falta el driver, el error dice qué instalar.
 4. **API REST:** `SISTEMA_API_URL`, `SISTEMA_API_TOKEN` y el tipo de autenticación (`bearer`, `encabezado`,
    `basica`). Declarar cada operación (método, ruta, `consulta`, `cuerpo`), con `respuesta:` si envuelve en `data`,
-   `campos:` con lo mínimo que necesita la IA y `dueno:` si devuelve datos de un cliente. Preguntar si acepta
+   `campos:` con lo mínimo que necesita la IA y `dueno:` si devuelve datos de un cliente. Si los datos vienen
+   anidados se usa punto: `respuesta: data.pedido`, `dueno: cliente.id`, `campos: [numero, cliente.nombre]`. Preguntar si acepta
    `Idempotency-Key` (si no, ver con el cliente cómo evitar duplicados).
 5. **Google Sheets:** crear una cuenta de servicio en Google Cloud, habilitar la Sheets API, bajar el JSON
    (`GOOGLE_CREDENCIALES`, fuera de git), compartir la planilla como lector con el email de la cuenta de servicio y
-   poner `SHEETS_PLANILLA_ID`. La primera fila del rango son los títulos.
+   poner `SHEETS_PLANILLA_ID`. La primera fila del rango son los títulos; en `filtro:`, `dueno:` y `campos:` se compara sin
+   mayúsculas, tildes ni espacios (`ultimo_pago` encuentra "Último pago"). Si una columna no está, primera_conexion
+   dice el título exacto a poner.
 6. **Identificación:** ajustar `cliente_por_telefono` y `cliente_por_documento` (o reemplazarlas por una operación
-   REST). Revisar el formato de los teléfonos en el sistema: se comparan los últimos 10 dígitos. Dejar `LIMIT 2` (sin
+   REST). El agente busca el celular como 10 dígitos (área + número, sin 54 9, sin 0 y sin 15: "011 15 5555-0001" y
+   "+54 9 11 5555-0001" dan `1155550001`); la vista tiene que devolverlo igual. Probarlo con
+   `primera_conexion --valor telefono=...`. Los números de cliente se comparan como número ("000123" = 123). Dejar `LIMIT 2` (sin
    `una_fila`): si dos clientes comparten el teléfono (familia, empresa) no se identifica a ninguno por WhatsApp,
    en vez de mostrarle a uno los datos del otro.
 7. **Herramientas:** dejar solo las que el cliente quiere, con descripciones claras (la IA elige por la
@@ -260,7 +269,8 @@ La API tiene que ser `https://` (el token viaja en cada pedido); `http://` solo 
 
 - **No se probó con las APIs reales** de Anthropic, OpenAI, Meta ni Google (no hay claves): solo con transportes
   falsos que imitan los formatos de la documentación oficial (revisada el 28/11/2026, ver APRENDIZAJE.md).
-- La base SQL solo se probó con SQLite. PostgreSQL y MySQL (transacción `READ ONLY` vía SQLAlchemy) no se probaron.
+- La base SQL solo se probó con SQLite. PostgreSQL y MySQL (transacción `READ ONLY` vía SQLAlchemy) y SQL Server
+  (sin `READ ONLY`: ahí la única protección es el usuario lector) no se probaron con una base real.
 - La autenticación de Google con cuenta de servicio (`google-auth`) no se probó con una cuenta real.
 - El control de números es una heurística: frena precios y montos inventados, pero no frases inventadas sin números
   ("sí, tenemos stock") ni números de un solo dígito ("hay 5 unidades"). Por eso el prompt lo prohíbe y la auditoría

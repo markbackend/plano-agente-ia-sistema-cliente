@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import QueuePool
 
@@ -103,6 +104,60 @@ def revisar_consulta(nombre: str, sql: str, vistas_permitidas: set[str]) -> str:
     return limpia
 
 
+_OPERANDO = r"(?:'(?:[^']|'')*'|:\w+|[\w.]+(?:\([^()]*\))?)"
+_CADENA = re.compile(rf"({_OPERANDO})((?:\s*\|\|\s*{_OPERANDO})+)")
+
+
+def _unir_textos(sql: str, backend: str) -> str:
+    """'%' || :producto || '%'  ->  CONCAT('%', :producto, '%') en MySQL, '%' + :producto + '%' en SQL Server."""
+    def cambiar(m: re.Match) -> str:
+        partes = [m.group(1)] + re.findall(_OPERANDO, m.group(2))
+        return f"CONCAT({', '.join(partes)})" if backend != "mssql" else " + ".join(partes)
+    return _CADENA.sub(cambiar, sql)
+
+
+def revisar_dialecto(nombre: str, sql: str, backend: str) -> None:
+    """Lo que en SQLite/PostgreSQL anda y en MySQL o SQL Server falla o, peor, devuelve otra cosa sin avisar."""
+    arreglada, motivos = sql, []
+    if backend in ("mysql", "mariadb", "mssql") and "||" in sql:
+        arreglada = _unir_textos(arreglada, backend)
+        motivos.append("usa || (en MySQL es OR y la búsqueda trae cualquier fila)" if backend != "mssql"
+                       else "usa || (SQL Server une textos con +)")
+    if backend == "mssql" and re.search(r"\blimit\b", sql, re.I):
+        m = re.search(r"\s+limit\s+(\d+)\s*$", arreglada, re.I)
+        if not m or not re.match(r"select\s", arreglada, re.I):
+            raise ErrorConfigAdaptador(f"La consulta '{nombre}' usa LIMIT y SQL Server no lo tiene. Arreglo: sacá "
+                                       f"LIMIT n y poné SELECT TOP n al principio del SELECT")
+        arreglada = re.sub(r"^select\s+(distinct\s+)?", lambda x: f"SELECT {(x.group(1) or '').upper()}TOP {m.group(1)} ",
+                           arreglada[:m.start()], count=1, flags=re.I)
+        motivos.append("usa LIMIT (SQL Server usa SELECT TOP n)")
+    if arreglada != sql:
+        raise ErrorConfigAdaptador(f"La consulta '{nombre}' {' y '.join(motivos)}. Arreglo: poné en la consulta "
+                                   f"{nombre}, sql: {arreglada}")
+
+
+_DRIVERS = {  # drivername de la URL -> (drivername que conviene, paquete a instalar)
+    "postgresql": ("postgresql+psycopg", "psycopg[binary]"), "postgresql+psycopg2": ("postgresql+psycopg", "psycopg[binary]"),
+    "postgresql+psycopg": ("postgresql+psycopg", "psycopg[binary]"),
+    "mysql": ("mysql+pymysql", "pymysql"), "mysql+mysqldb": ("mysql+pymysql", "pymysql"),
+    "mysql+pymysql": ("mysql+pymysql", "pymysql"), "mariadb": ("mysql+pymysql", "pymysql"),
+    "mssql": ("mssql+pyodbc", "pyodbc"), "mssql+pyodbc": ("mssql+pyodbc", "pyodbc"),
+}
+
+
+def _falta_driver(nombre: str, url: str, error: ImportError) -> str:
+    u = make_url(url)
+    conviene, paquete = _DRIVERS.get(u.drivername, (u.drivername, error.name or "el driver"))
+    texto = (f"Adaptador '{nombre}': falta el driver de la base ({error}). Arreglo: corré "
+             f".venv\\Scripts\\python.exe -m pip install {paquete} y agregá {paquete} a requirements.txt")
+    if conviene != u.drivername:
+        texto += (f"; y en SISTEMA_SQL_URL cambiá el principio {u.drivername}:// por {conviene}:// "
+                  f"(queda {u.set(drivername=conviene).render_as_string(hide_password=True)})")
+    if paquete == "pyodbc":
+        texto += "; además instalá el 'ODBC Driver 18 for SQL Server' de Microsoft en el servidor"
+    return texto
+
+
 def _ruta_sqlite(url: str) -> Path | None:
     if not url.startswith("sqlite:///"):
         return None
@@ -127,10 +182,16 @@ class AdaptadorSQL:
         vistas = {v.lower() for v in vistas_permitidas}
         self.vistas = [str(v) for v in vistas_permitidas]  # para la prueba de primera conexión
         self.url = url
+        try:
+            self.backend = make_url(url).get_backend_name()  # sqlite, postgresql, mysql, mssql
+        except Exception:  # noqa: BLE001 - URL rara: create_engine da el error de verdad
+            self.backend = ""
         self.consultas: dict[str, dict] = {}
         for op, decl in (consultas or {}).items():
             decl = decl if isinstance(decl, dict) else {"sql": decl}
-            self.consultas[op] = {"sql": revisar_consulta(op, decl.get("sql", ""), vistas),
+            limpia = revisar_consulta(op, decl.get("sql", ""), vistas)
+            revisar_dialecto(op, limpia, self.backend)
+            self.consultas[op] = {"sql": limpia,
                                   "campos": decl.get("campos"), "una_fila": bool(decl.get("una_fila", False)),
                                   "dueno": decl.get("dueno")}
         ruta = _ruta_sqlite(url)
@@ -143,11 +204,15 @@ class AdaptadorSQL:
             self.motor = create_engine("sqlite://", creator=lambda: self._conectar_sqlite(uri), poolclass=QueuePool,
                                        pool_size=5, max_overflow=10, pool_timeout=self.segundos_maximos)
         else:
-            self.motor = create_engine(url, pool_pre_ping=True, pool_recycle=1800)
+            try:
+                self.motor = create_engine(url, pool_pre_ping=True, pool_recycle=1800)
+            except ImportError as e:
+                raise ErrorConfigAdaptador(_falta_driver(nombre, url, e)) from e
 
-            @event.listens_for(self.motor, "begin")
-            def _solo_lectura(conexion):  # PostgreSQL y MySQL aceptan esta sentencia
-                conexion.exec_driver_sql("SET TRANSACTION READ ONLY")
+            if self.backend != "mssql":  # SQL Server no tiene SET TRANSACTION READ ONLY: lo protege el usuario lector
+                @event.listens_for(self.motor, "begin")
+                def _solo_lectura(conexion):  # PostgreSQL y MySQL aceptan esta sentencia
+                    conexion.exec_driver_sql("SET TRANSACTION READ ONLY")
 
     def _conectar_sqlite(self, uri: str) -> sqlite3.Connection:
         con = sqlite3.connect(uri, uri=True, check_same_thread=False)
